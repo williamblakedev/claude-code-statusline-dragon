@@ -2,7 +2,7 @@
 
 Two independent add-ons for [Claude Code](https://claude.com/claude-code). Use either or both.
 
-![The dragon breathing fire over its hoard](docs/dragon.png)
+![The dragon as an egg, a whelp and a grown wyrm, and with three little ones beside it](docs/dragon.png)
 
 ## Status line
 
@@ -38,16 +38,42 @@ Needs Node, git and a terminal with 24-bit colour. Copy `statusline.js` to `~/.c
 
 ## Dragon
 
-`hoard-wyrm` is a Claude Code mod. While Claude works, a pixel-art dragon sits above the prompt. It breathes fire on tool calls, and its gold grows with the length of the turn. Turns over 30 seconds end with a toast and, on Windows, a chime.
+`hoard-wyrm` is a Claude Code mod. A pixel-art dragon sits above the prompt while Claude works, and it reacts to what happens:
+
+| When | The dragon |
+| --- | --- |
+| Claude edits files or runs commands | breathes fire |
+| Claude reads or searches | puts its nose to the ground and sniffs |
+| a tool call fails | flinches |
+| a test run passes | roars, then flies across the window behind your text |
+| subagents are running | is joined by a little one for each, up to three |
+| a turn over 30 seconds ends | sends a toast and, on Windows, a chime |
+
+### It grows
+
+Each tool call that works adds 1 gold to the hoard, and a passing test run adds 10. The hoard is kept between sessions. The dragon starts as an egg, hatches at 20 gold and is fully grown at 300.
+
+### Its lair
+
+`/wyrm` opens a pane with the dragon, its gold and its history, and buttons to pet, feed or fly it. `/wyrm pet`, `/wyrm feed` and `/wyrm fly` do the same from the prompt.
 
 ### Install
 
-Copy the `hoard-wyrm` folder to `~/.claude/skills/` and restart Claude Code. Built and used on Claude Code 2.1.355.
+At the prompt of a terminal session:
 
-It shows only in the terminal, which must be at least 48 columns wide. Wider, taller windows get a larger dragon.
+```
+/plugin install hoard-wyrm --marketplace williamblakedev/claude-code-statusline-dragon
+```
+
+It was built and tested on Claude Code 2.1.355. The picture shows only in the terminal, which must be at least 45 columns wide. Flying needs the fullscreen layout (`/tui`).
 
 ### Files
 
-- `hooks/art.ts` paints the picture.
-- `hooks/register.tsx` animates it and reacts to Claude Code events. The turn length, frame rate and fire timing are constants at the top.
-- `hooks/register.test.tsx` holds the tests.
+- `hooks/art.ts` paints every picture.
+- `hooks/lair.ts` holds the growth rules and tells passing test runs from failing ones.
+- `hooks/register.tsx` animates the dragon and reacts to Claude Code events. Timings are constants at the top.
+- `hooks/register.test.tsx` holds the tests. Run them with `claude plugin test hoard-wyrm`.
+
+## Licence
+
+[MIT](LICENSE)
