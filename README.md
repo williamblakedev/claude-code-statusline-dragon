@@ -48,6 +48,11 @@ Needs Node, git and a terminal with 24-bit colour. Copy `statusline.js` to `~/.c
 | a tool call works | drops a coin on the hoard; a commit or a passing test run drops a shower |
 | a test run passes | roars, then flies across the window behind your text |
 | subagents are running | is joined by a little one for each, up to three |
+| Claude is waiting for your answer | stops and shows a `!` |
+| the context passes 70% | gets drowsy, and says so once at 85% |
+| three tool calls in a row fail | sulks until one works |
+| a timer has run over 10 hours | turns cross ([below](#the-timer)) |
+| now and then, while Claude works | has a visitor: a mouse, a knight or a bat |
 | a turn over 30 seconds ends | sends a toast and, on Windows, a chime |
 
 ### It grows
@@ -69,7 +74,25 @@ Each tool call that works adds 1 gold to the hoard, a commit adds 5 and a passin
 
 ### Its lair
 
-`/wyrm` opens a pane with the dragon, its gold and its history, and buttons to pet, feed or fly it. `/wyrm pet`, `/wyrm feed` and `/wyrm fly` do the same from the prompt.
+![The lair at night, at noon and at dusk, with dragons of four colours](docs/lair.png)
+
+`/wyrm` opens a pane with the dragon in its cave, under the sky of the hour. Below it are its mood, buttons to pet, feed or fly it and to pick up each treasure, the gold of the last 14 days, and what happened lately. Left idle for a minute, it sleeps.
+
+| Command | |
+| --- | --- |
+| `/wyrm full` | opens the lair in the whole window |
+| `/wyrm pet`, `feed`, `fly` | the same as the buttons |
+| `/wyrm whistle` | calls a visitor |
+| `/wyrm red`, `emerald`, `sapphire`, `amethyst`, `obsidian`, `frost` | recolours this project's dragon |
+| `/wyrm own` | gives it back its own colour |
+
+### Each project has its own
+
+The dragon's name and colour come from the git repository you are in. Outside one it is Cinder, who is red. The hoard is shared by them all.
+
+### The timer
+
+If `~/.claude/cache/harvest-timer.json` exists, the dragon reads it once a minute. Something else has to keep it up to date, such as a status line script; without the file, nothing happens. It holds `{"running": true, "hours": 11.2, "project": "Name", "checked": 1797971627}`, where `checked` is when it was written, in Unix seconds. A file over an hour old is ignored.
 
 ### Install
 
@@ -79,12 +102,13 @@ At the prompt of a terminal session:
 /plugin install hoard-wyrm --marketplace williamblakedev/claude-code-statusline-dragon
 ```
 
-It was built and tested on Claude Code 2.1.355. The picture shows only in the terminal, which must be at least 45 columns wide. Flying needs the fullscreen layout (`/tui`).
+It was built and tested on Claude Code 2.1.355. The picture shows only in the terminal, which must be at least 45 columns wide; it is drawn largest from 77. Flying needs the fullscreen layout (`/tui`).
 
 ### Files
 
 - `hooks/art.ts` paints every picture.
-- `hooks/lair.ts` holds the growth rules and tells passing test runs from failing ones.
+- `hooks/scene.ts` builds the cave around it.
+- `hooks/lair.ts` holds the growth rules, moods and history, and tells passing test runs from failing ones.
 - `hooks/register.tsx` animates the dragon and reacts to Claude Code events. Timings are constants at the top.
 - `hooks/register.test.tsx` holds the tests. Run them with `claude plugin test hoard-wyrm`.
 

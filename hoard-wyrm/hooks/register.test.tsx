@@ -1,7 +1,8 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
-import { cellsOf, paint, paintSky, skyRows } from './art'
-import { hoardOf, isSearch, lairFrom, nextStageAt, outcomeOf, stageOf, treasuresOf } from './lair'
+import { BREED_NAMES, cellsOf, paint, paintSky, skyRows } from './art'
+import { barsOf, BLANK, chronicleFrom, dragonOf, hoardOf, isSearch, join, lairFrom, moodOf, nextStageAt, noted, outcomeOf, projectOf, runawayFrom, stageOf, tallyOn, treasuresOf } from './lair'
+import { paintLair, skyOf } from './scene'
 
 const band = (props: { isWorking?: boolean; bodyColumns?: number; maxRows?: number } = {}) =>
   ({
@@ -13,9 +14,11 @@ const band = (props: { isWorking?: boolean; bodyColumns?: number; maxRows?: numb
   }) as const
 
 const cases = [
-  ['a roomy terminal gets the large dragon', {}, 60],
-  ['a short terminal gets the small one', { maxRows: 8 }, 40],
-  ['a narrow terminal gets the small one', { bodyColumns: 50 }, 40],
+  ['a roomy terminal gets the large dragon', {}, 72],
+  ['a narrower one gets the next size', { bodyColumns: 70 }, 60],
+  ['a short terminal gets the small one', { maxRows: 8 }, 48],
+  ['a narrow terminal gets the small one', { bodyColumns: 50 }, 48],
+  ['a narrower one still gets the smallest', { bodyColumns: 45 }, 40],
   ['too narrow for either gets none', { bodyColumns: 39 }, undefined],
   ['too short for either gets none', { maxRows: 6 }, undefined],
   ['an idle session gets none', { isWorking: false }, undefined],
@@ -35,12 +38,12 @@ for (const [name, props, columns] of cases) {
   })
 }
 
-test('every pose packs to a full grid at both sizes', () => {
-  for (const [columns, rows] of [[60, 9], [40, 6]] as const) {
+test('every pose packs to a full grid at every size', () => {
+  for (const [columns, rows] of [[72, 11], [60, 9], [48, 7], [40, 6]] as const) {
     for (const stage of ['egg', 'whelp', 'wyrm', 'elder', 'ancient'] as const) {
       for (let i = 0; i < 14; i++) {
         const cells = cellsOf(
-          paint(columns, { time: i * 0.7, fire: i % 3 ? 0 : 1, hoard: i / 14, stage, lean: (i % 7) - 3, roar: i / 14, love: i / 5, whelps: i % 4, isAway: i === 13, treasures: i % 5, coins: { age: i / 10, count: i, seed: i } }),
+          paint(columns, { time: i * 0.7, fire: i % 3 ? 0 : 1, hoard: i / 14, stage, lean: (i % 7) - 3, roar: i / 14, love: i / 5, whelps: i % 4, isAway: i === 13, treasures: i % 5, coins: { age: i / 10, count: i, seed: i }, breed: BREED_NAMES[i % 6], face: (['awake', 'drowsy', 'asleep', 'cross'] as const)[i % 4], isAlert: i % 5 === 0, guest: { kind: (['mouse', 'knight', 'bat'] as const)[i % 3]!, age: i / 2 } }),
         )
         expect(cells.length).toBe(columns * rows * 16)
       }
@@ -157,7 +160,7 @@ test('the dragon keeps moving when one turn runs straight into the next, and sto
 })
 
 /** The engine beneath the mod, holding `gold` in the store. */
-const world = (on: On, gold: number, hasStore = true) => {
+const world = (on: On, gold: number, hasStore = true, { timer, root }: { timer?: object; root?: string } = {}) => {
   const clock = mock.clock(on)
   const toasts: string[] = []
   const sites = new Set<string>()
@@ -171,8 +174,14 @@ const world = (on: On, gold: number, hasStore = true) => {
     return { value: undefined }
   })
   on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('command.register', () => ({ value: { command: 'wyrm' } }))
+  if (hasStore) on('command.register', () => ({ value: { command: 'wyrm' } }))
   on('agent.list', () => ({ value: [] }))
+  mock.env(on, { USERPROFILE: 'C:/Users/me' })
+  on('fs.read', (_, e) => (timer && e.path.replaceAll('\\', '/').endsWith('/.claude/cache/harvest-timer.json') ? { value: JSON.stringify(timer) } : { deny: 'missing' }))
+  on('session.repo', () => ({ value: root === undefined ? null : { root, remote: null, internal: false, name: null } }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 100 }, rateLimits: [] } }))
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('session.measure', (_, e) => ({ changed: e.changed }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: 'done' }))
@@ -255,12 +264,14 @@ test('the lair in the terminal keeps moving while another device draws it too', 
 
 test('gold earned while a save is under way is saved too', async ($, on) => {
   const { clock } = world(on, 400, false)
+  on('command.register', () => ({ value: { command: 'wyrm' } }))
   // A store slow enough that every press lands while an earlier write is under way.
   let written: unknown = { gold: 400, pets: 0, treats: 0, flights: 0 }
   let version = 1
-  on('store.get', () => ({ value: written, version }))
+  on('store.get', (_, e) => (e.key === 'lair' ? { value: written, version } : { value: undefined, version: 0 }))
   on('store.set', async (_, e) => {
     await clock.sleep(50)
+    if (e.key !== 'lair') return { value: { isSet: true, version: 1 } }
     written = e.value
     return { value: { isSet: true, version: ++version } }
   })
@@ -272,4 +283,119 @@ test('gold earned while a save is under way is saved too', async ($, on) => {
   await Promise.all([presses, ended])
   expect(written).toEqual({ gold: 401, pets: 2, treats: 1, flights: 0 })
   await ui.unmount()
+})
+
+test('the cave fills its grid at any hour and size', () => {
+  for (const [width, height] of [[40, 24], [76, 40], [140, 60]] as const) {
+    for (const hour of [0, 4.9, 6, 12.5, 19, 23.9]) {
+      const { pixels } = paintLair(width, height, hour, { time: hour, fire: 0, hoard: 0.5, whelps: 3, treasures: 4 })
+      expect(pixels.length).toBe(width * height)
+      expect(pixels.some(color => color < 0)).toBe(false)
+    }
+  }
+  expect([0, 5, 12, 20, 21].map(skyOf)).toEqual(['night', 'dawn', 'day', 'dusk', 'night'])
+})
+
+test('what matters most sets the mood', () => {
+  const calm = { isWaiting: false, isRunaway: false, context: 0, fails: 0, isResting: false }
+  expect(moodOf(calm)).toBe('content')
+  expect(moodOf({ ...calm, fails: 3 })).toBe('sulking')
+  expect(moodOf({ ...calm, fails: 3, context: 70 })).toBe('sleepy')
+  expect(moodOf({ ...calm, isRunaway: true, context: 70 })).toBe('cross')
+  expect(moodOf({ ...calm, isRunaway: true, isResting: true, isWaiting: true })).toBe('waiting')
+})
+
+test('only a fresh timer that ran too long is a runaway', () => {
+  const timer = { running: true, project: 'Den', hours: 18.9, checked: 1_000 }
+  expect(runawayFrom(JSON.stringify(timer), 1_060_000)).toEqual({ hours: 18.9, project: 'Den' })
+  for (const other of [{ ...timer, hours: 9.9 }, { ...timer, running: false }, { running: true }, null, []]) expect(runawayFrom(JSON.stringify(other), 1_060_000)).toBeUndefined()
+  expect(runawayFrom(JSON.stringify(timer), 9_000_000)).toBeUndefined()
+  expect(runawayFrom('{ half', 0)).toBeUndefined()
+})
+
+test('a project always gets the same dragon, however its folder is spelled', () => {
+  expect(projectOf('C:\\Work\\App\\')).toBe(projectOf('c:/work/app'))
+  expect(dragonOf('c:/work/app')).toEqual(dragonOf('c:/work/app'))
+  expect(dragonOf(undefined)).toEqual({ name: 'Cinder', breed: 'red' })
+  const breeds = new Set(Array.from({ length: 60 }, (_, i) => dragonOf(`c:/work/app${i}`).breed))
+  expect(breeds.size).toBe(BREED_NAMES.length)
+})
+
+test('the history adds up, is trimmed, and survives damage', () => {
+  const noon = new Date(2026, 11, 23, 12).getTime()
+  const day = 86_400_000
+  const story = join(noted(noon, { gold: 3 }, ['b']), join(noted(noon - day, { gold: 8 }, ['a']), noted(noon, { gold: 1, commits: 1 })))
+  expect(tallyOn(story, noon)).toEqual({ gold: 4, commits: 1, passes: 0, fails: 0 })
+  expect(story.entries.map(entry => entry.text)).toEqual(['a', 'b'])
+  expect(barsOf(story, noon, 3)).toBe('·█▄')
+  let long = BLANK
+  for (let i = 0; i < 80; i++) long = join(long, noted(noon + i * day, { gold: 1 }, [`${i}`]))
+  expect([Object.keys(long.days).length, long.entries.length, long.entries.at(-1)?.text]).toEqual([60, 40, '79'])
+  for (const damaged of [undefined, 'x', [], { days: { soon: { gold: 1 } }, entries: [null, { at: 'x' }] }]) expect(chronicleFrom(damaged)).toEqual(BLANK)
+  expect(chronicleFrom(JSON.parse(JSON.stringify(story)))).toEqual(story)
+})
+
+test('it says when the context is heavy, once, and again after it was cleared', async ($, on) => {
+  const { toasts } = world(on, 400)
+  await $.session.start(start)
+  const measure = (percent?: number) => $.session.measure({ context: { window: 100, percent }, rateLimits: [], changed: ['context'] })
+  for (const percent of [60, 86, undefined, 90, 20, 88]) await measure(percent)
+  expect(toasts.filter(text => /yawns/.test(text)).length).toBe(2)
+})
+
+test('it grumbles once about a timer left running, and shows it in the lair', async ($, on) => {
+  const { clock, toasts } = world(on, 400, true, { timer: { running: true, project: 'Den', hours: 18.94, checked: 0 }, root: 'C:/work/app' })
+  await $.session.start(start)
+  await clock.advance(180_000)
+  expect(toasts.filter(text => /grumbles/.test(text))).toEqual(['The wyrm grumbles: a timer has run 18.9 hours on Den.'])
+  const ui = await $.ui.mount({ ...lairPane, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /cross about a timer/ })).toBeDefined()
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await ui.unmount()
+  const again = await $.ui.mount({ ...lairPane, surface: 'terminal' })
+  expect(await again.find({ type: 'Text', text: /waiting for an answer/ })).toBeDefined()
+  await again.unmount()
+})
+
+test('a guest comes when whistled for, a knight leaves gold, and the lair remembers', async ($, on) => {
+  const { clock } = world(on, 400)
+  await $.session.start(start)
+  const say = (args: string) => $.command.run({ ...flyCommand, args })
+  expect((await say('whistle')).text).toBe('Someone is coming.')
+  expect((await say('whistle')).text).toBe('Nobody comes.')
+  await clock.advance(8000)
+  expect((await say('whistle')).text).toBe('Someone is coming.')
+  await clock.advance(8000)
+  const ui = await $.ui.mount({ ...lairPane, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /gold,/ }))?.text).toMatch(/^405 gold/)
+  expect(await ui.find({ type: 'Text', text: /knight came/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /mouse made off/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a colour is chosen, given back, and treasures can be picked up', async ($, on) => {
+  world(on, 3000, true, { root: 'C:/work/app' })
+  await $.session.start(start)
+  const { name, breed } = dragonOf(projectOf('C:/work/app'))
+  expect((await $.command.run({ ...flyCommand, args: 'Frost' })).text).toBe(`${name} is frost now.`)
+  expect((await $.command.run({ ...flyCommand, args: 'own' })).text).toBe(`${name} is ${breed} now.`)
+  const ui = await $.ui.mount({ ...lairPane, surface: 'terminal' })
+  await ui.press({ key: 'treasure-1' })
+  await ui.unmount()
+  const again = await $.ui.mount({ ...lairPane, surface: 'terminal' })
+  expect(await again.find({ type: 'Text', text: /2,500 calls/ })).toBeDefined()
+  expect(await again.find({ key: 'treasure-2' })).toBeUndefined()
+  await again.unmount()
+})
+
+test('it answers its command even when nothing can be read back', async ($, on) => {
+  world(on, 0, false)
+  const commands: string[] = []
+  on('store.get', () => ({ deny: 'broken' }))
+  on('command.register', (_, e) => {
+    commands.push(e.name)
+    return { value: { command: 'wyrm' } }
+  })
+  await $.session.start(start)
+  expect(commands).toEqual(['wyrm'])
 })
