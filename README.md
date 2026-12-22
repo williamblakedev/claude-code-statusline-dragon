@@ -1,6 +1,6 @@
-# Claude Code status line and dragon
+# Claude Code status line, dragon and Amber colours
 
-Two independent add-ons for [Claude Code](https://claude.com/claude-code). Use either or both.
+Independent add-ons for [Claude Code](https://claude.com/claude-code). Use any or all of them.
 
 ![The dragon as an egg, a whelp and a grown wyrm, and with three little ones beside it](docs/dragon.png)
 
@@ -73,6 +73,24 @@ It was built and tested on Claude Code 2.1.355. The picture shows only in the te
 - `hooks/lair.ts` holds the growth rules and tells passing test runs from failing ones.
 - `hooks/register.tsx` animates the dragon and reacts to Claude Code events. Timings are constants at the top.
 - `hooks/register.test.tsx` holds the tests. Run them with `claude plugin test hoard-wyrm`.
+
+## Amber colours
+
+A warm amber theme for Claude Code and a matching Windows Terminal colour scheme. The status line uses the same palette.
+
+### Claude Code
+
+Copy `themes/amber.json` to `~/.claude/themes/` (create the folder if needed), then add this to `~/.claude/settings.json`:
+
+```json
+"theme": "custom:amber"
+```
+
+### Windows Terminal
+
+1. Open Settings, then **Open JSON file**.
+2. Paste the contents of `terminal/claude-amber.json` as a new entry in the `schemes` list.
+3. Set `"colorScheme": "Claude Amber"` on the profile you use, or under `profiles.defaults` for all of them.
 
 ## Licence
 

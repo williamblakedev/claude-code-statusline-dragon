@@ -1,0 +1,23 @@
+{
+    "name": "Claude Amber",
+    "background": "#14110D",
+    "foreground": "#E8E0D0",
+    "cursorColor": "#F2A93B",
+    "selectionBackground": "#5A4420",
+    "black": "#2E2A24",
+    "red": "#E5604D",
+    "green": "#9CC47A",
+    "yellow": "#E8CF7A",
+    "blue": "#7FA6C9",
+    "purple": "#C49AC0",
+    "cyan": "#86BDB0",
+    "white": "#E8E0D0",
+    "brightBlack": "#9A9284",
+    "brightRed": "#F08472",
+    "brightGreen": "#B5D898",
+    "brightYellow": "#FFC966",
+    "brightBlue": "#A3C3DF",
+    "brightPurple": "#DAB6D6",
+    "brightCyan": "#A8D6CA",
+    "brightWhite": "#FFF8EA"
+}
