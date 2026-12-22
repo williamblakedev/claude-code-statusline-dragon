@@ -1,6 +1,8 @@
 // The wyrm, painted as pixels: two to a terminal row, packed as half blocks.
 // Pure: a pose in, a picture out. Shapes are placed in a 72 x 22 space and scaled to fit.
 
+export type Stage = 'egg' | 'whelp' | 'wyrm'
+
 export type Pose = {
   /** Seconds since the dragon woke; every idle movement follows it. */
   time: number
@@ -8,7 +10,20 @@ export type Pose = {
   fire: number
   /** 0 a few coins, 1 a heap. */
   hoard: number
+  stage?: Stage
+  /** Whole steps from -LEAN_STEPS, recoiling, to LEAN_STEPS, nose to the ground. */
+  lean?: number
+  /** Seconds since a roar or a petting began; absent, neither. */
+  roar?: number
+  love?: number
+  /** Little ones beside the hoard. */
+  whelps?: number
+  /** Off flying: only the hoard and the little ones are drawn. */
+  isAway?: boolean
 }
+
+export const LEAN_STEPS = 3
+export const MAX_WHELPS = 3
 
 export type Picture = { width: number; height: number; pixels: Int32Array }
 
@@ -49,26 +64,125 @@ const LOOP_SECONDS = 7.2
 const FIRE_STEPS = 3
 const bodies = new Map<string, Picture>()
 
-const headOf = (time: number, fire: number): Point => [
-  50 + fire * 1.4,
-  5.6 + Math.sin((time * 2 * Math.PI) / LOOP_SECONDS) * 0.35 - fire * 0.5,
-]
+/** Where a body stands: art space scaled by `size` about its feet. */
+type Place = { size: number; x: number; y: number }
+const placeOf = (stage: Stage): Place => {
+  const size = stage === 'whelp' ? 0.66 : 1
+
+  return { size, x: 34 * (1 - size), y: 20 * (1 - size) }
+}
+const put = ({ size, x, y }: Place, [px, py]: Point): Point => [x + px * size, y + py * size]
+
+const headOf = (time: number, fire: number, lean: number): Point => {
+  const x = 50 + fire * 1.4
+  const y = 5.6 + Math.sin((time * 2 * Math.PI) / LOOP_SECONDS) * 0.35 - fire * 0.5
+
+  return lean < 0 ? [x + lean * 2, y - lean * 0.9] : [x + lean * 0.7, y + lean * 2.1]
+}
 const gapeOf = (fire: number) => 0.3 + fire * 3
 
-export function paint(width: number, { time, fire, hoard }: Pose): Picture {
-  const frame = Math.floor((time / LOOP_SECONDS) * LOOP_FRAMES) % LOOP_FRAMES
-  const step = Math.ceil(fire * FIRE_STEPS)
-  const key = `${width}:${frame}:${step}`
-  const body = bodies.get(key) ?? paintBody(width, (frame / LOOP_FRAMES) * LOOP_SECONDS, step / FIRE_STEPS)
-  bodies.set(key, body)
-
-  const picture = { ...body, pixels: body.pixels.slice() }
+export function paint(width: number, pose: Pose): Picture {
+  const { time, fire, hoard, stage = 'wyrm', lean = 0, roar, love, whelps = 0, isAway = false } = pose
   const scale = width / ART_WIDTH
+  const place = placeOf(stage)
+  const step = Math.ceil(fire * FIRE_STEPS) / FIRE_STEPS
+  const hasBody = stage !== 'egg' && !isAway
+  const picture = hasBody ? bodyAt(width, time, step, lean, stage) : blank(width, heightOf(width))
+  const at = (x: number, y: number) => {
+    const [headX, headY] = headOf(time, step, lean)
+
+    return put(place, [headX + x, headY + y])
+  }
+
+  if (stage === 'egg') paintEgg(picture, scale, time, lean !== 0 || love !== undefined)
+  paintWhelps(picture, time, whelps)
   paintHoard(picture, scale, time, hoard)
-  if (fire > 0.05) paintFire(picture, scale, time, fire, headOf(time, step / FIRE_STEPS), gapeOf(step / FIRE_STEPS))
-  else paintSmoke(picture, scale, time, headOf(time, 0))
+  if (hasBody) {
+    if (fire > 0.05) paintFire(picture, scale, time, fire, at(5.6, 1.4 + gapeOf(step) * 0.35), place.size)
+    else paintSmoke(picture, scale, time, at(7.6, -0.6))
+    if (roar !== undefined) paintRoar(picture, scale, roar, at(7, 1.5))
+  }
+  if (love !== undefined && !isAway) paintHearts(picture, scale, love, stage === 'egg' ? [34, 12] : at(13, 5))
 
   return picture
+}
+
+const heightOf = (width: number) => 2 * Math.round((width * ART_HEIGHT) / ART_WIDTH / 2)
+const blank = (width: number, height: number): Picture => ({ width, height, pixels: new Int32Array(width * height).fill(CLEAR) })
+
+/** A copy of the body for this pose, drawn at most once. */
+function bodyAt(width: number, time: number, fire: number, lean: number, stage: Stage): Picture {
+  const frame = Math.floor((time / LOOP_SECONDS) * LOOP_FRAMES) % LOOP_FRAMES
+  const key = `${width}:${stage}:${frame}:${fire}:${lean}`
+  const body = bodies.get(key) ?? paintBody(width, (frame / LOOP_FRAMES) * LOOP_SECONDS, fire, lean, placeOf(stage))
+  bodies.set(key, body)
+
+  return { ...body, pixels: body.pixels.slice() }
+}
+
+/** Copies a sprite of palette letters onto whole pixels; a space stays clear. */
+function stamp(picture: Picture, left: number, top: number, rows: readonly string[], colors: Readonly<Record<string, number>>) {
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; x++) {
+      const color = colors[row[x]!]
+      const px = left + x
+      const py = top + y
+
+      if (color !== undefined && px >= 0 && py >= 0 && px < picture.width && py < picture.height) picture.pixels[py * picture.width + px] = color
+    }
+  })
+}
+
+const WHELP = ['      HH ', 'W    HHYH', ' WW  HHHL', 'H WWHHH  ', 'H HHHBB  ', ' HHHHBB  ', '  H  H   '] as const
+// Each little one has its own color: hide, light, wing.
+const LITTERS = [[0x3f9b6c, 0x8fdcae, 0x226044], [0x4a7fd0, 0xa6c8ff, 0x294a86], [0xa85cc4, 0xe2b0f2, 0x643378]] as const
+
+function paintWhelps(picture: Picture, time: number, count: number) {
+  LITTERS.slice(0, picture.width < 50 ? Math.min(count, 1) : count).forEach(([H, L, W], i) => {
+    const hop = Math.sin(time * 5 + i * 2.1) > 0.55 ? 1 : 0
+    const left = picture.width - 9 - i * 10
+    stamp(picture, left, picture.height - WHELP.length - hop, WHELP, { H, L, W, B: BELLY[2]!, Y: 0xfff27a })
+  })
+}
+
+const HEART = ['X X', 'XXX', ' X '] as const
+
+function paintHearts(picture: Picture, scale: number, age: number, [x, y]: Point) {
+  for (let i = 0; i < 3; i++) {
+    const rise = age * 5 - i * 1.6
+
+    if (rise > 0) stamp(picture, Math.round((x + (i - 1) * 5) * scale), Math.round((y - rise + 3) * scale), HEART, { X: i % 2 ? 0xff9db5 : 0xf0567c })
+  }
+}
+
+/** Rings of sound spreading from the mouth. */
+function paintRoar(picture: Picture, scale: number, age: number, [x, y]: Point) {
+  cover(picture, scale, [x, 0, ART_WIDTH, ART_HEIGHT], (px, py) => {
+    const dx = px - x
+    const dy = py - y
+    const distance = Math.hypot(dx, dy)
+    const isRing = Math.abs(dy) < dx * 0.9 && distance < age * 26 && (distance - age * 26) % 5 > -1.1
+
+    return isRing ? pick(BONE, 1 - distance / 26) : CLEAR
+  })
+}
+
+function paintEgg(picture: Picture, scale: number, time: number, isStirring: boolean) {
+  // It rocks now and then, and at once when something happens near it.
+  const tilt = isStirring || time % 5 < 0.9 ? Math.sin(time * 16) * 0.12 : 0
+
+  cover(picture, scale, [14, 4, 32, ART_HEIGHT], (x, y) => {
+    const dy = y - 14
+    const dx = x - 23 + dy * tilt
+    const wide = 5.2 + dy * 0.12
+    const reach = (dx / wide) ** 2 + (dy / 7) ** 2
+
+    if (reach > 1) return CLEAR
+    if (reach > 0.8) return OUTLINE
+    if (noise(Math.floor(dx * 0.7 + 40), Math.floor(dy * 0.7 + 40)) > 0.78) return HIDE[1]!
+
+    return pick(HIDE, 0.72 - dx * 0.05 - dy * 0.05)
+  })
 }
 
 /** Colors whole pixels of `picture` inside a box given in art space. */
@@ -87,7 +201,7 @@ function cover(picture: Picture, scale: number, box: readonly [number, number, n
 
 /** Coins with a slow glitter, a few gems, a ragged top. */
 function paintHoard(picture: Picture, scale: number, time: number, hoard: number) {
-  const heap = 1.4 + hoard * 3.4
+  const heap = 1.4 + hoard * 4.4
 
   cover(picture, scale, [0, 14, 48, ART_HEIGHT], (x, y) => {
     const column = Math.floor(x)
@@ -107,10 +221,8 @@ function paintHoard(picture: Picture, scale: number, time: number, hoard: number
 }
 
 /** A cone of rolling tongues, hot at the mouth, breaking up at the far end. */
-function paintFire(picture: Picture, scale: number, time: number, fire: number, [headX, headY]: Point, gape: number) {
-  const mouthX = headX + 5.6
-  const mouthY = headY + 1.4 + gape * 0.35
-  const reach = (ART_WIDTH - mouthX) * Math.min(1, fire * 1.15)
+function paintFire(picture: Picture, scale: number, time: number, fire: number, [mouthX, mouthY]: Point, size: number) {
+  const reach = (ART_WIDTH - mouthX) * Math.min(1, fire * 1.15) * size
 
   cover(picture, scale, [mouthX, 0, ART_WIDTH, ART_HEIGHT], (x, y) => {
     const along = (x - mouthX) / reach
@@ -118,7 +230,7 @@ function paintFire(picture: Picture, scale: number, time: number, fire: number, 
     if (along > 1) return CLEAR
 
     const roll = Math.sin(x * 0.9 - time * 13) * 0.8 + Math.sin(x * 0.45 - time * 8 + 2) * 0.9
-    const spread = 1.1 + along * 6
+    const spread = (1.1 + along * 6) * size
     const off = Math.abs(y - mouthY - along * 2.6 - roll * along * 1.2) / spread
     const torn = noise(Math.floor(x * 1.1 - time * 15), Math.floor(y * 1.1)) * along * 0.7
     const heat = 1 - off - torn - along * 0.25
@@ -128,42 +240,40 @@ function paintFire(picture: Picture, scale: number, time: number, fire: number, 
 }
 
 /** Between breaths, a curl from the nostril. */
-function paintSmoke(picture: Picture, scale: number, time: number, [headX, headY]: Point) {
+function paintSmoke(picture: Picture, scale: number, time: number, [nostrilX, nostrilY]: Point) {
   for (let i = 0; i < 3; i++) {
     const age = (time * 0.45 + i / 3) % 1
-    const x = headX + 7.6 + age * 7 + Math.sin(age * 7 + i) * 0.7
-    const y = headY - 0.6 - age * 4
+    const x = nostrilX + age * 7 + Math.sin(age * 7 + i) * 0.7
+    const y = nostrilY - age * 4
     const size = age < 0.35 ? 0.4 : 0.9
 
     if (age < 0.85) cover(picture, scale, [x, y, x + size, y + 0.4], () => (age < 0.45 ? 0x8c8378 : 0x5c564c))
   }
 }
 
-
-/** Everything but the hoard, the fire and the smoke. */
-function paintBody(width: number, time: number, fire: number): Picture {
-  const height = 2 * Math.round((width * ART_HEIGHT) / ART_WIDTH / 2)
+/** A canvas of samples and the brushes that paint on it in art space. */
+function easel(width: number, height: number, artWidth: number, { size, x, y }: Place) {
   const wide = width * SAMPLES
   const tall = height * SAMPLES
-  const scale = wide / ART_WIDTH
+  const scale = wide / artWidth
   const canvas = new Int32Array(wide * tall).fill(CLEAR)
 
   const fill = (left: number, top: number, right: number, bottom: number, at: (x: number, y: number) => number) => {
-    const x1 = Math.min(wide, Math.ceil(right * scale))
-    const y1 = Math.min(tall, Math.ceil(bottom * scale))
+    const x1 = Math.min(wide, Math.ceil((x + right * size) * scale))
+    const y1 = Math.min(tall, Math.ceil((y + bottom * size) * scale))
 
-    for (let y = Math.max(0, Math.floor(top * scale)); y < y1; y++) {
-      for (let x = Math.max(0, Math.floor(left * scale)); x < x1; x++) {
-        const color = at((x + 0.5) / scale, (y + 0.5) / scale)
+    for (let row = Math.max(0, Math.floor((y + top * size) * scale)); row < y1; row++) {
+      for (let column = Math.max(0, Math.floor((x + left * size) * scale)); column < x1; column++) {
+        const color = at(((column + 0.5) / scale - x) / size, ((row + 0.5) / scale - y) / size)
 
-        if (color !== CLEAR) canvas[y * wide + x] = color
+        if (color !== CLEAR) canvas[row * wide + column] = color
       }
     }
   }
 
   /** A tapered limb through `knots`, lit from above, ringed in the outline color. */
   const limb = (knots: readonly Knot[], ramp: Ramp, ring = 0.55) => {
-    for (const edge of ring > 0 ? [ring, 0] : [0]) {
+    for (const edge of ring > 0 ? [ring / size, 0] : [0]) {
       for (let i = 0; i + 1 < knots.length; i++) {
         const [ax, ay, ar] = knots[i]!
         const [bx, by, br] = knots[i + 1]!
@@ -205,6 +315,12 @@ function paintBody(width: number, time: number, fire: number): Picture {
     })
   }
 
+  return { limb, polygon, finish: () => shrink(canvas, wide, width, height) }
+}
+
+/** Everything but the hoard, the fire and the smoke. */
+function paintBody(width: number, time: number, fire: number, lean: number, place: Place): Picture {
+  const { limb, polygon, finish } = easel(width, heightOf(width), ART_WIDTH, place)
   const turn = (time * 2 * Math.PI) / LOOP_SECONDS
   const breath = Math.sin(turn * 2)
   const beat = Math.sin(turn * 2 - 0.6)
@@ -232,7 +348,7 @@ function paintBody(width: number, time: number, fire: number): Picture {
     limb([[wrist[0], wrist[1], 0.5], [wrist[0] + 1.6, wrist[1] - 1.3, 0.2]], BONE, 0)
   }
 
-  const [headX, headY] = headOf(time, fire)
+  const [headX, headY] = headOf(time, fire, lean)
   const swing = Math.sin(turn)
   const chest = 0.18 * breath
 
@@ -249,12 +365,12 @@ function paintBody(width: number, time: number, fire: number): Picture {
   limb([[29, 16.6, 1], [35, 16.2, 1.3 + chest], [39.6, 14.4, 1.4 + chest]], BELLY, 0)
 
   // Neck, with plates down its front.
-  const neck: readonly Knot[] = [[38.4, 11.4, 3.2], [42.6, 9.8, 2.5], [44.6, 7, 2.1], [headX - 3, headY - 0.2, 2]]
+  const neck: readonly Knot[] = [[38.4, 11.4, 3.2], [42.6, 9.8, 2.5], [44.6 + Math.min(0, lean) * 0.6, 7 + Math.max(0, lean) * 0.8, 2.1], [headX - 3, headY - 0.2, 2]]
   limb(neck, HIDE)
   limb([[40.8, 13, 1], [44.4, 10.8, 0.8], [46.3, 8.2, 0.7]], BELLY, 0)
 
   // Spines from the skull to the haunch.
-  const spines: readonly Point[] = [[43.2, 4.7], [41.4, 7.2], [38.2, 8.4], [22.4, 11], [19, 13.6], [14.6, 14.8], [10, 14.8]]
+  const spines: readonly Point[] = [[43.2 + Math.min(0, lean) * 0.6, 4.7 + Math.max(0, lean) * 0.8], [41.4, 7.2], [38.2, 8.4], [22.4, 11], [19, 13.6], [14.6, 14.8], [10, 14.8]]
   for (const [x, y] of spines) polygon([[x - 1.6, y - 1.8], [x - 1, y + 0.8], [x + 1.1, y + 0.5]], () => BONE[1]!)
 
   // Haunch and near legs.
@@ -274,14 +390,92 @@ function paintBody(width: number, time: number, fire: number): Picture {
   limb([[headX + 6.3, headY - 0.5, 0.45], [headX + 6.4, headY - 0.6, 0.4]], HIDE, 0)
   for (const x of [2.4, 4.4, 6.2]) polygon([[headX + x - 0.6, headY + 1], [headX + x + 0.6, headY + 1], [headX + x, headY + 2.4]], () => BONE[2]!)
 
-  const picture = shrink(canvas, wide, width, height)
+  const picture = finish()
 
   // The eye goes on last, on whole pixels, so averaging never muddies it: a dark socket, then the glow.
-  const eyeX = Math.floor(((headX + 0.4) * width) / ART_WIDTH)
-  const eyeY = Math.floor(((headY - 0.5) * width) / ART_WIDTH)
-  const isBlinking = time % 3.6 < 0.19
+  const [lookX, lookY] = put(place, [headX + 0.4, headY - 0.5])
+  const eyeX = Math.floor((lookX * width) / ART_WIDTH)
+  const eyeY = Math.floor((lookY * width) / ART_WIDTH)
+  const isBlinking = lean < 0 || time % 3.6 < 0.19
   picture.pixels[eyeY * width + eyeX - 1] = OUTLINE
   picture.pixels[eyeY * width + eyeX] = isBlinking ? OUTLINE : 0xfff27a
+
+  return picture
+}
+
+const FLIER_WIDTH = 56
+const FLIER_HEIGHT = 28
+const FLAP_FRAMES = 12
+const FLAPS_PER_SECOND = 1.3
+/** Rows of pixels the flight path rises and falls through. */
+const SWOOP = 4
+const fliers = new Map<string, Picture>()
+
+export const flierWidth = (stage: Stage) => (stage === 'whelp' ? 28 : 42)
+/** Terminal rows of the strip of sky a flier crosses. */
+export const skyRows = (stage: Stage) => (flierHeight(flierWidth(stage)) + SWOOP) / 2
+const flierHeight = (width: number) => 2 * Math.round((width * FLIER_HEIGHT) / FLIER_WIDTH / 2)
+
+/** The sky `columns` wide with the dragon's tail at column `x`, `time` seconds into the flight. */
+export function paintSky(columns: number, stage: Stage, x: number, time: number): Picture {
+  const width = flierWidth(stage)
+  const frame = Math.floor(time * FLAPS_PER_SECOND * FLAP_FRAMES) % FLAP_FRAMES
+  const key = `${width}:${frame}`
+  const flier = fliers.get(key) ?? paintFlier(width, frame / FLAP_FRAMES)
+  fliers.set(key, flier)
+
+  const sky = blank(columns, flier.height + SWOOP)
+  const left = Math.round(x)
+  const top = Math.round((SWOOP / 2) * (1 + Math.sin(time * 1.7)))
+
+  for (let row = 0; row < flier.height; row++) {
+    for (let column = Math.max(0, -left); column < Math.min(width, columns - left); column++) {
+      sky.pixels[(row + top) * columns + left + column] = flier.pixels[row * width + column]!
+    }
+  }
+
+  return sky
+}
+
+/** The dragon stretched out in flight, `flap` from 0 to 1 through one wingbeat. */
+function paintFlier(width: number, flap: number): Picture {
+  const { limb, polygon, finish } = easel(width, flierHeight(width), FLIER_WIDTH, { size: 1, x: 0, y: 0 })
+  const beat = Math.sin(flap * 2 * Math.PI)
+  const trail = Math.sin(flap * 2 * Math.PI - 1.2)
+  const y = 14.5 - beat * 0.8
+
+  /** A wing of three fingers fanned back from the wrist; `lift` is 1 overhead, -1 below. */
+  const wing = (x: number, lift: number, membrane: Ramp, bone: Ramp) => {
+    const root = y - 1.6
+    const wrist: Point = [x + 1 - Math.abs(lift) * 2, root - lift * 7]
+    const tips: readonly Point[] = [
+      [x - 9, root - lift * 11.5],
+      [x - 16, root - lift * 8],
+      [x - 17, root - lift * 3],
+    ]
+    polygon(
+      [[x + 4, root], wrist, tips[0]!, [x - 11, root - lift * 7.6], tips[1]!, [x - 13.5, root - lift * 4.4], tips[2]!, [x - 9, root + 1.4]],
+      (px, py) => pick(membrane, 0.85 - Math.abs(py - wrist[1]) / 20 - (wrist[0] - px) / 60),
+    )
+    for (const tip of tips) limb([[wrist[0], wrist[1], 0.6], [tip[0], tip[1], 0.3]], bone, 0)
+    limb([[x + 3, root, 1.2], [wrist[0], wrist[1], 0.7]], bone, 0)
+  }
+
+  wing(35, trail * 0.85 + 0.1, FAR, FAR)
+  const tail: Point = [3, y + 1 + trail * 1.6]
+  limb([[22, y, 2.6], [15, y + 0.6 + trail * 0.4, 1.7], [8, y + 0.9 + trail, 1], [tail[0], tail[1], 0.5]], HIDE)
+  polygon([[tail[0] - 2.8, tail[1]], [tail[0] + 1.4, tail[1] - 2.3], [tail[0] + 1.4, tail[1] + 2.3]], () => HIDE[3]!)
+  limb([[21, y + 1.6, 1.3], [15.5, y + 3.4, 0.7]], HIDE, 0.4)
+  limb([[22, y, 2.8], [29, y - 0.2, 3.1], [35, y - 0.6, 2.7]], HIDE)
+  limb([[24, y + 2, 0.9], [34, y + 1.4, 1]], BELLY, 0)
+  limb([[35, y - 0.6, 2.4], [40, y - 1.8, 1.8], [45, y - 2.4, 1.6]], HIDE)
+  for (const x of [20, 24.5, 38, 41.5]) polygon([[x - 1.8, y - 4.4], [x - 1, y - 2], [x + 1, y - 2.2]], () => BONE[1]!)
+  limb([[44.5, y - 3.8, 0.7], [40.5, y - 6, 0.3]], BONE, 0.4)
+  limb([[45, y - 2.6, 1.9], [48, y - 2.4, 1.4], [52.5, y - 1.8, 0.8]], HIDE, 0.45)
+  wing(31, beat, WING, HIDE)
+
+  const picture = finish()
+  picture.pixels[Math.floor(((y - 3) * width) / FLIER_WIDTH) * width + Math.floor((47 * width) / FLIER_WIDTH)] = 0xfff27a
 
   return picture
 }
@@ -336,5 +530,6 @@ export function cellsOf({ width, height, pixels }: Picture): string {
     }
   }
 
-  return new Uint8Array(words.buffer).toBase64()
+  // Every engine that runs mods has toBase64; the ES2023 types do not know it yet.
+  return (new Uint8Array(words.buffer) as Uint8Array & { toBase64: () => string }).toBase64()
 }

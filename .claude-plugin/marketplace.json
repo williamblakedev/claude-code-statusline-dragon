@@ -1,0 +1,6 @@
+{
+  "name": "claude-code-statusline-dragon",
+  "description": "A pixel-art dragon for the Claude Code terminal",
+  "owner": { "name": "williamblakedev" },
+  "plugins": [{ "name": "hoard-wyrm", "source": "./hoard-wyrm" }]
+}

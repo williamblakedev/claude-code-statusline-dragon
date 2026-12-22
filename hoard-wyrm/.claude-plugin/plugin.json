@@ -1,1 +1,7 @@
-{ "name": "hoard-wyrm", "version": "0.2.0", "description": "An original pixel-art dragon on its hoard while Claude works: fire on tool calls, gold that grows with the turn, a chime when a long one ends" }
+{
+  "name": "hoard-wyrm",
+  "version": "0.3.0",
+  "description": "A pixel-art dragon that reacts to Claude's work, grows from an egg on a hoard it keeps between sessions, and flies across the terminal",
+  "author": { "name": "williamblakedev" },
+  "license": "MIT"
+}
