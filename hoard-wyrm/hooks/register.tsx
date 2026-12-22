@@ -1,6 +1,6 @@
 import type { EngineInterface, Register, Timer } from 'claude-code'
 import { cellsOf, flierWidth, LEAN_STEPS, MAX_WHELPS, paint, paintSky, skyRows, type Stage } from './art'
-import { add, EMPTY, hoardOf, isSearch, type Lair, lairFrom, nextStageAt, outcomeOf, stageOf } from './lair'
+import { add, EMPTY, hoardOf, isSearch, type Lair, lairFrom, nextStageAt, outcomeOf, stageOf, treasuresOf } from './lair'
 
 // Turns shorter than this end quietly.
 const LONG_TURN_MS = 30_000
@@ -14,7 +14,20 @@ const ROAR_SECONDS = 2.2
 const LOVE_SECONDS = 2.4
 // With no tool running, it still breathes fire this often.
 const IDLE_FLARE_SECONDS = 9
+const COIN_SECONDS = 1.4
 const TEST_GOLD = 10
+const COMMIT_GOLD = 5
+
+const NAMES: Record<Stage, string> = { egg: 'An egg', whelp: 'A whelp', wyrm: 'A grown wyrm', elder: 'An elder wyrm', ancient: 'An ancient wyrm' }
+const NEXT: Record<Stage, string> = { egg: 'hatch', whelp: 'grow up', wyrm: 'become an elder', elder: 'become ancient', ancient: '' }
+const ARRIVALS: Record<Stage, string> = {
+  egg: '',
+  whelp: 'The egg hatches! A whelp climbs onto the hoard.',
+  wyrm: 'The whelp is grown: a wyrm guards the hoard.',
+  elder: 'The wyrm is an elder now, bearded and twice horned.',
+  ancient: 'The elder is ancient, and wears a crown.',
+}
+const FINDS = ['a golden chalice', 'a sword, point down in the gold', 'a treasure chest', 'a great blue gem']
 
 const PANE = 'wyrm-lair'
 const BAND_KEY = 'wyrm'
@@ -50,6 +63,9 @@ let flareUntil = 0
 let flinchUntil = 0
 let roarFrom = -Infinity
 let loveFrom = -Infinity
+let coinsFrom = -Infinity
+let coinCount = 0
+let coinSeed = 0
 let isTakeoffDue = false
 let searches = 0
 const agents = new Set<string>()
@@ -61,6 +77,12 @@ const gold = () => saved.gold + earned.gold
 
 const since = (from: number, seconds: number) => (time - from < seconds ? time - from : undefined)
 
+const falling = () => {
+  const age = since(coinsFrom, COIN_SECONDS)
+
+  return age === undefined ? undefined : { age, count: coinCount, seed: coinSeed }
+}
+
 const cells = (columns: number) =>
   cellsOf(
     paint(columns, {
@@ -71,6 +93,8 @@ const cells = (columns: number) =>
       stage: stageOf(gold()),
       roar: since(roarFrom, 1),
       love: since(loveFrom, LOVE_SECONDS),
+      coins: falling(),
+      treasures: treasuresOf(gold()),
       whelps: Math.min(agents.size, MAX_WHELPS),
       isAway: flight !== undefined,
     }),
@@ -151,12 +175,18 @@ const takeOff = ($: EngineInterface): boolean => {
 }
 
 const earn = ($: EngineInterface, amount: number) => {
-  const before = stageOf(gold())
+  const before = gold()
   earned = add(earned, { ...EMPTY, gold: amount })
-  const after = stageOf(gold())
-  if (after === before) return
+  coinsFrom = time
+  coinCount = amount
+  coinSeed++
 
-  $.ui.toast(after === 'whelp' ? 'The egg hatches! A whelp climbs onto the hoard.' : 'The whelp is grown: a wyrm guards the hoard.')
+  const finds = treasuresOf(gold())
+  if (finds > treasuresOf(before)) $.ui.toast(`Something glints in the hoard: ${FINDS[finds - 1]}.`)
+  const after = stageOf(gold())
+  if (after === stageOf(before)) return
+
+  $.ui.toast(ARRIVALS[after])
   roarFrom = time
   isTakeoffDue = true
 }
@@ -271,7 +301,7 @@ export const register: Register = on => {
           roarFrom = time
           isTakeoffDue = true
         }
-        earn($, outcome === 'pass' ? TEST_GOLD : 1)
+        earn($, { pass: TEST_GOLD, commit: COMMIT_GOLD, plain: 1 }[outcome])
       }
 
       return ran
@@ -361,8 +391,8 @@ export const register: Register = on => {
       <Box flexDirection="column" gap={1}>
         {picture}
         <Box flexDirection="column">
-          <Text bold>{{ egg: 'An egg', whelp: 'A whelp', wyrm: 'A grown wyrm' }[stage]}</Text>
-          <Text>{`${all.gold} gold${goal === undefined ? '' : `, ${goal - all.gold} more to ${stage === 'egg' ? 'hatch' : 'grow up'}`}`}</Text>
+          <Text bold>{NAMES[stage]}</Text>
+          <Text>{`${all.gold} gold${goal === undefined ? '' : `, ${goal - all.gold} more to ${NEXT[stage]}`}`}</Text>
           <Text dimColor>{`Petted ${all.pets}, fed ${all.treats}, flown ${all.flights}`}</Text>
         </Box>
         <Box gap={1}>

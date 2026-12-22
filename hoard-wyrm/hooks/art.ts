@@ -1,7 +1,7 @@
 // The wyrm, painted as pixels: two to a terminal row, packed as half blocks.
 // Pure: a pose in, a picture out. Shapes are placed in a 72 x 22 space and scaled to fit.
 
-export type Stage = 'egg' | 'whelp' | 'wyrm'
+export type Stage = 'egg' | 'whelp' | 'wyrm' | 'elder' | 'ancient'
 
 export type Pose = {
   /** Seconds since the dragon woke; every idle movement follows it. */
@@ -16,6 +16,10 @@ export type Pose = {
   /** Seconds since a roar or a petting began; absent, neither. */
   roar?: number
   love?: number
+  /** Coins on their way down to the hoard: seconds since they dropped, how many, and a number that scatters them. */
+  coins?: { age: number; count: number; seed: number }
+  /** Treasures standing in the hoard, in the order they are found. */
+  treasures?: number
   /** Little ones beside the hoard. */
   whelps?: number
   /** Off flying: only the hoard and the little ones are drawn. */
@@ -82,7 +86,7 @@ const headOf = (time: number, fire: number, lean: number): Point => {
 const gapeOf = (fire: number) => 0.3 + fire * 3
 
 export function paint(width: number, pose: Pose): Picture {
-  const { time, fire, hoard, stage = 'wyrm', lean = 0, roar, love, whelps = 0, isAway = false } = pose
+  const { time, fire, hoard, stage = 'wyrm', lean = 0, roar, love, coins, treasures = 0, whelps = 0, isAway = false } = pose
   const scale = width / ART_WIDTH
   const place = placeOf(stage)
   const step = Math.ceil(fire * FIRE_STEPS) / FIRE_STEPS
@@ -95,8 +99,10 @@ export function paint(width: number, pose: Pose): Picture {
   }
 
   if (stage === 'egg') paintEgg(picture, scale, time, lean !== 0 || love !== undefined)
+  paintTreasures(picture, scale, hoard, treasures)
   paintWhelps(picture, time, whelps)
   paintHoard(picture, scale, time, hoard)
+  if (coins) paintCoins(picture, scale, hoard, coins)
   if (hasBody) {
     if (fire > 0.05) paintFire(picture, scale, time, fire, at(5.6, 1.4 + gapeOf(step) * 0.35), place.size)
     else paintSmoke(picture, scale, time, at(7.6, -0.6))
@@ -114,21 +120,22 @@ const blank = (width: number, height: number): Picture => ({ width, height, pixe
 function bodyAt(width: number, time: number, fire: number, lean: number, stage: Stage): Picture {
   const frame = Math.floor((time / LOOP_SECONDS) * LOOP_FRAMES) % LOOP_FRAMES
   const key = `${width}:${stage}:${frame}:${fire}:${lean}`
-  const body = bodies.get(key) ?? paintBody(width, (frame / LOOP_FRAMES) * LOOP_SECONDS, fire, lean, placeOf(stage))
+  const body = bodies.get(key) ?? paintBody(width, (frame / LOOP_FRAMES) * LOOP_SECONDS, fire, lean, stage)
   bodies.set(key, body)
 
   return { ...body, pixels: body.pixels.slice() }
 }
 
-/** Copies a sprite of palette letters onto whole pixels; a space stays clear. */
-function stamp(picture: Picture, left: number, top: number, rows: readonly string[], colors: Readonly<Record<string, number>>) {
+/** Copies a sprite of palette letters onto whole pixels; a space stays clear. One `isBehind` fills only what is clear. */
+function stamp(picture: Picture, left: number, top: number, rows: readonly string[], colors: Readonly<Record<string, number>>, isBehind = false) {
   rows.forEach((row, y) => {
     for (let x = 0; x < row.length; x++) {
       const color = colors[row[x]!]
       const px = left + x
       const py = top + y
 
-      if (color !== undefined && px >= 0 && py >= 0 && px < picture.width && py < picture.height) picture.pixels[py * picture.width + px] = color
+      if (color === undefined || px < 0 || py < 0 || px >= picture.width || py >= picture.height) continue
+      if (!isBehind || picture.pixels[py * picture.width + px] === CLEAR) picture.pixels[py * picture.width + px] = color
     }
   })
 }
@@ -199,13 +206,43 @@ function cover(picture: Picture, scale: number, box: readonly [number, number, n
   }
 }
 
+/** How far the heap stands above the floor at `x`. */
+const heapAt = (x: number, hoard: number) => (1.4 + hoard * 4.4) * Math.max(0, 1 - ((x - 23) / 25) ** 2) ** 0.8
+
+const JEWELS = { G: GOLD[4]!, D: GOLD[1]!, W: GOLD[5]!, S: 0xc9d3dc, s: 0x7f8b99, R: 0xe0405a, B: GEMS[1]!, b: 0x2f5f9e, T: 0x7a4a22 }
+// Where each stands in art space, and its sprite; the heap is painted over their feet.
+// Those behind show only where the dragon leaves a gap.
+const TREASURES = [
+  { x: 45.5, rows: ['GWG', 'GRG', ' G ', 'DGD'], isBehind: false },
+  { x: 11, rows: [' R ', ' G ', 'GWG', ' S ', ' s ', ' S ', ' s ', ' S '], isBehind: true },
+  { x: 52, rows: ['TGGGT', 'TTWTT', 'TTDTT', 'DDDDD'], isBehind: true },
+  { x: 31, rows: [' W ', 'BWB', 'bBb', ' b '], isBehind: false },
+] as const
+
+function paintTreasures(picture: Picture, scale: number, hoard: number, count: number) {
+  for (const { x, rows, isBehind } of TREASURES.slice(0, count)) {
+    const foot = Math.min(picture.height, Math.round((ART_HEIGHT - heapAt(x, hoard)) * scale) + 1)
+    stamp(picture, Math.round(x * scale) - 1, foot - rows.length, rows, JEWELS, isBehind)
+  }
+}
+
+/** Coins falling onto the heap, each gone once it lands. */
+function paintCoins(picture: Picture, scale: number, hoard: number, { age, count, seed }: { age: number; count: number; seed: number }) {
+  for (let i = 0; i < count; i++) {
+    const x = 6 + noise(seed, i) * 36
+    const fallen = age - noise(i, seed) * Math.min(0.6, count * 0.08)
+    const y = 40 * fallen * fallen
+
+    if (fallen < 0 || y > ART_HEIGHT - heapAt(x, hoard)) continue
+    stamp(picture, Math.round(x * scale), Math.round(y * scale), [fallen % 0.2 < 0.1 ? 'W' : 'G', 'G'], JEWELS)
+  }
+}
+
 /** Coins with a slow glitter, a few gems, a ragged top. */
 function paintHoard(picture: Picture, scale: number, time: number, hoard: number) {
-  const heap = 1.4 + hoard * 4.4
-
   cover(picture, scale, [0, 14, 48, ART_HEIGHT], (x, y) => {
     const column = Math.floor(x)
-    const rise = heap * Math.max(0, 1 - ((x - 23) / 25) ** 2) ** 0.8 + noise(column, 7) * 0.8
+    const rise = heapAt(x, hoard) + noise(column, 7) * 0.8
     const depth = y - (ART_HEIGHT - rise)
 
     if (depth < 0) return CLEAR
@@ -319,7 +356,10 @@ function easel(width: number, height: number, artWidth: number, { size, x, y }: 
 }
 
 /** Everything but the hoard, the fire and the smoke. */
-function paintBody(width: number, time: number, fire: number, lean: number, place: Place): Picture {
+function paintBody(width: number, time: number, fire: number, lean: number, stage: Stage): Picture {
+  const place = placeOf(stage)
+  const isAncient = stage === 'ancient'
+  const isElder = isAncient || stage === 'elder'
   const { limb, polygon, finish } = easel(width, heightOf(width), ART_WIDTH, place)
   const turn = (time * 2 * Math.PI) / LOOP_SECONDS
   const breath = Math.sin(turn * 2)
@@ -371,7 +411,10 @@ function paintBody(width: number, time: number, fire: number, lean: number, plac
 
   // Spines from the skull to the haunch.
   const spines: readonly Point[] = [[43.2 + Math.min(0, lean) * 0.6, 4.7 + Math.max(0, lean) * 0.8], [41.4, 7.2], [38.2, 8.4], [22.4, 11], [19, 13.6], [14.6, 14.8], [10, 14.8]]
-  for (const [x, y] of spines) polygon([[x - 1.6, y - 1.8], [x - 1, y + 0.8], [x + 1.1, y + 0.5]], () => BONE[1]!)
+  for (const [x, y] of spines) {
+    const tall = isElder ? 1.7 : 1
+    polygon([[x - 1.6 * tall, y - 1.8 * tall], [x - 1, y + 0.8], [x + 1.1, y + 0.5]], () => (isAncient ? GOLD[4]! : BONE[1]!))
+  }
 
   // Haunch and near legs.
   limb([[24.4, 15, 3.6], [25, 15.6, 3.4]], HIDE, 0.4)
@@ -383,7 +426,8 @@ function paintBody(width: number, time: number, fire: number, lean: number, plac
 
   // Head: far horn, jaw, skull, near horn, eye.
   const gape = gapeOf(fire)
-  limb([[headX - 2.4, headY - 1.6, 0.8], [headX - 5, headY - 3.6, 0.5], [headX - 8, headY - 4.2, 0.25]], BONE, 0.4)
+  const horn = isElder ? 1.35 : 1
+  limb([[headX - 2.4, headY - 1.6, 0.8 * horn], [headX - 5 * horn, headY - 3.6, 0.5 * horn], [headX - 8 * horn, headY - 4.2, 0.25 * horn]], BONE, 0.4)
   limb([[headX - 1.4, headY + 1.2, 1.2], [headX + 4.6, headY + 1.6 + gape, 0.7]], HIDE, 0.45)
   if (fire > 0.05) polygon([[headX, headY + 0.8], [headX + 6.4, headY + 0.8], [headX + 4.6, headY + 1.3 + gape]], () => FLAME[4]!)
   limb([[headX - 1.6, headY - 0.2, 2], [headX + 1.6, headY - 0.1, 1.5], [headX + 6, headY + 0.4, 0.95]], HIDE, 0.45)
@@ -400,6 +444,11 @@ function paintBody(width: number, time: number, fire: number, lean: number, plac
   picture.pixels[eyeY * width + eyeX - 1] = OUTLINE
   picture.pixels[eyeY * width + eyeX] = isBlinking ? OUTLINE : 0xfff27a
 
+  // So do the marks of age: a beard under the jaw, then a crown.
+  const chin = Math.round(((headY + 1.6 + gape * 0.6) * width) / ART_WIDTH)
+  if (isElder) stamp(picture, eyeX + 2, chin, ['LL', 'L '], { L: BONE[1]! })
+  if (isAncient) stamp(picture, eyeX - 3, eyeY - 3, ['G G G', 'GRGRG'], JEWELS)
+
   return picture
 }
 
@@ -411,7 +460,7 @@ const FLAPS_PER_SECOND = 1.3
 const SWOOP = 4
 const fliers = new Map<string, Picture>()
 
-export const flierWidth = (stage: Stage) => (stage === 'whelp' ? 28 : 42)
+export const flierWidth = (stage: Stage) => ({ egg: 28, whelp: 28, wyrm: 42, elder: 46, ancient: 50 })[stage]
 /** Terminal rows of the strip of sky a flier crosses. */
 export const skyRows = (stage: Stage) => (flierHeight(flierWidth(stage)) + SWOOP) / 2
 const flierHeight = (width: number) => 2 * Math.round((width * FLIER_HEIGHT) / FLIER_WIDTH / 2)

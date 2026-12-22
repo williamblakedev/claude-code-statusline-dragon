@@ -43,15 +43,29 @@ Needs Node, git and a terminal with 24-bit colour. Copy `statusline.js` to `~/.c
 | When | The dragon |
 | --- | --- |
 | Claude edits files or runs commands | breathes fire |
-| Claude reads or searches | puts its nose to the ground and sniffs |
+| Claude reads or searches, with its own tools or an MCP server's | puts its nose to the ground and sniffs |
 | a tool call fails | flinches |
+| a tool call works | drops a coin on the hoard; a commit or a passing test run drops a shower |
 | a test run passes | roars, then flies across the window behind your text |
 | subagents are running | is joined by a little one for each, up to three |
 | a turn over 30 seconds ends | sends a toast and, on Windows, a chime |
 
 ### It grows
 
-Each tool call that works adds 1 gold to the hoard, and a passing test run adds 10. The hoard is kept between sessions. The dragon starts as an egg, hatches at 20 gold and is fully grown at 300.
+Each tool call that works adds 1 gold to the hoard, a commit adds 5 and a passing test run adds 10. The hoard is kept between sessions.
+
+![An elder, bearded and long-horned, and an ancient with its crown and every treasure](docs/ages.png)
+
+| Gold | |
+| --- | --- |
+| 20 | the egg hatches |
+| 300 | the whelp is grown |
+| 1,000 | a golden chalice turns up |
+| 2,500 | a sword |
+| 5,000 | the wyrm becomes an elder, with longer horns and a beard |
+| 10,000 | a treasure chest |
+| 25,000 | a great blue gem |
+| 50,000 | the elder becomes ancient, with a crown and golden spines |
 
 ### Its lair
 

@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import { cellsOf, paint, paintSky, skyRows } from './art'
-import { lairFrom, outcomeOf, stageOf } from './lair'
+import { hoardOf, isSearch, lairFrom, nextStageAt, outcomeOf, stageOf, treasuresOf } from './lair'
 
 const band = (props: { isWorking?: boolean; bodyColumns?: number; maxRows?: number } = {}) =>
   ({
@@ -37,10 +37,10 @@ for (const [name, props, columns] of cases) {
 
 test('every pose packs to a full grid at both sizes', () => {
   for (const [columns, rows] of [[60, 9], [40, 6]] as const) {
-    for (const stage of ['egg', 'whelp', 'wyrm'] as const) {
+    for (const stage of ['egg', 'whelp', 'wyrm', 'elder', 'ancient'] as const) {
       for (let i = 0; i < 14; i++) {
         const cells = cellsOf(
-          paint(columns, { time: i * 0.7, fire: i % 3 ? 0 : 1, hoard: i / 14, stage, lean: (i % 7) - 3, roar: i / 14, love: i / 5, whelps: i % 4, isAway: i === 13 }),
+          paint(columns, { time: i * 0.7, fire: i % 3 ? 0 : 1, hoard: i / 14, stage, lean: (i % 7) - 3, roar: i / 14, love: i / 5, whelps: i % 4, isAway: i === 13, treasures: i % 5, coins: { age: i / 10, count: i, seed: i } }),
         )
         expect(cells.length).toBe(columns * rows * 16)
       }
@@ -49,7 +49,7 @@ test('every pose packs to a full grid at both sizes', () => {
 })
 
 test('the sky packs to a full strip wherever the flier is', () => {
-  for (const stage of ['whelp', 'wyrm'] as const) {
+  for (const stage of ['whelp', 'wyrm', 'elder', 'ancient'] as const) {
     for (const x of [-60, -20, 0, 70, 95, 140]) {
       expect(cellsOf(paintSky(100, stage, x, 1.3)).length).toBe(100 * skyRows(stage) * 16)
     }
@@ -80,6 +80,12 @@ test('test runs are told apart from other commands, and passes from failures', (
     ['git commit -m "fix npm test"', '', 'plain'],
     ['cat jest.config.js', '', 'plain'],
     ['git status', '', 'plain'],
+    ['git add -A && git commit -m "x\n\ny" && git push', '[main 1a2b3c4] x\n 1 file changed', 'commit'],
+    ['git -C app commit -m x; git status', '[main (root-commit) 1a2b3c4] x', 'commit'],
+    ['git -C "C:/My Repo" commit -m x', '[main 1a2b3c4] x', 'commit'],
+    ['git --no-pager commit -m x', '[main 1a2b3c4] x', 'commit'],
+    ['git commit -m x', 'nothing to commit, working tree clean', 'plain'],
+    ['git log --grep commit', '[main 1a2b3c4] x', 'plain'],
   ] as const
   for (const [command, output, outcome] of cases) expect(`${command}: ${outcomeOf(command, output)}`).toBe(`${command}: ${outcome}`)
 })
@@ -88,6 +94,33 @@ test('a damaged lair reads as an empty one', () => {
   const empty = { gold: 0, pets: 0, treats: 0, flights: 0 }
   for (const stored of [undefined, null, 'gold', [], { gold: 'lots', pets: -4, treats: NaN }]) expect(lairFrom(stored)).toEqual(empty)
   expect([0, 19, 20, 299, 300].map(stageOf)).toEqual(['egg', 'egg', 'whelp', 'whelp', 'wyrm'])
+})
+
+test('it goes on growing after it is grown, and so does the hoard', () => {
+  expect([4_999, 5_000, 49_999, 50_000].map(stageOf)).toEqual(['wyrm', 'elder', 'elder', 'ancient'])
+  expect([0, 300, 5_000, 50_000].map(nextStageAt)).toEqual([20, 5_000, 50_000, undefined])
+  expect([0, 999, 1_000, 2_500, 10_000, 25_000].map(treasuresOf)).toEqual([0, 0, 1, 2, 3, 4])
+  const heaps = [0, 34, 300, 5_000, 50_000].map(hoardOf)
+  expect(heaps).toEqual([...heaps].sort((a, b) => a - b))
+  expect([heaps[0], heaps[4], hoardOf(9e9)]).toEqual([0, 1, 1])
+})
+
+test('MCP tools that read are sniffed out, and those that change things are not', () => {
+  const reads = ['Read', 'mcp__a_b-c__get_section', 'mcp__pi__piaf_get_elements', 'mcp__x__sql_query', 'mcp__x__outlook_email_search', 'mcp__x__getJiraIssue', 'mcp__x__whoami', 'mcp__x__take_screenshot']
+  const writes = ['Edit', 'get_section', 'mcp__x__apply_change', 'mcp__x__plan_update_section', 'mcp__x__plan_scratch_query_run', 'mcp__get__start_timer', 'mcp__x__getaway', 'mcp__x__find_and_replace', 'mcp__x__execute_sql_query', 'mcp__x__delete_query', 'mcp__x__editJiraIssue']
+  expect(reads.filter(tool => !isSearch(tool))).toEqual([])
+  expect(writes.filter(isSearch)).toEqual([])
+})
+
+test('a commit is worth more than another call, and a treasure is announced', async ($, on) => {
+  const { toasts } = world(on, 996)
+  await $.session.start(start)
+  await $.tool.call({ tool: 'Bash', command: 'git commit -m "Fix it"' })
+  expect(toasts).toEqual(['Something glints in the hoard: a golden chalice.'])
+  await $.turn.complete({ turnId: 'a', isAborted: false, durationMs: 1000, answer: 'done', reason: 'answer' })
+  const ui = await $.ui.mount({ ...lairPane, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /gold/ }))?.text).toBe('1001 gold, 3999 more to become an elder')
+  await ui.unmount()
 })
 
 test('the dragon keeps moving when one turn runs straight into the next, and stops when idle', async ($, on) => {
@@ -143,7 +176,7 @@ const world = (on: On, gold: number, hasStore = true) => {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: 'done' }))
-  on('tool.call', (_, e) => (e.tool === 'Bash' && e.command === 'false' ? { isError: true, result: 'no', text: 'no' } : { result: {}, text: 'ok' }))
+  on('tool.call', (_, e) => (e.tool === 'Bash' && e.command === 'false' ? { isError: true, result: 'no', text: 'no' } : { result: {}, text: e.tool === 'Bash' && e.command.startsWith('git commit') ? '[main 1a2b3c4] Fix it' : 'ok' }))
   return { clock, toasts, sites }
 }
 
