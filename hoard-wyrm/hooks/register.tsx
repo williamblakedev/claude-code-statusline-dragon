@@ -68,7 +68,7 @@ const LIVE = new Set(['pending', 'running', 'waiting'])
 
 // Largest first. `rows` is what paint() makes of `columns`; `spare` leaves room for other rows.
 const SIZES = [
-  { columns: 72, rows: 11, spare: 3 },
+  { columns: 66, rows: 10, spare: 3 },
   { columns: 60, rows: 9, spare: 3 },
   { columns: 48, rows: 7, spare: 1 },
   { columns: 40, rows: 6, spare: 1 },
@@ -459,7 +459,7 @@ export const register: Register = on => {
 
         return { text: 'The lair is open.' }
       case '':
-        await $.ui.open({ id: PANE, title: "The wyrm's lair", rows: 36, columns: 76 })
+        await $.ui.open({ id: PANE, title: "The wyrm's lair", rows: 32, columns: 68 })
 
         return { text: 'The lair is open.' }
       default:
