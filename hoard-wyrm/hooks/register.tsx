@@ -66,7 +66,7 @@ const KEPT_BREEDS = 100
 const MAX_REFUSALS = 20
 const LIVE = new Set(['pending', 'running', 'waiting'])
 
-// Largest first: rows of dragon, the least columns it fits in and the most it is stretched to. `spare` leaves room for other rows.
+// Largest first: rows of dragon, the least columns it fits in and the most its hoard spreads to. `spare` leaves room for other rows.
 const SIZES = [
   { rows: 9, least: 52, most: 130, spare: 3 },
   { rows: 8, least: 46, most: 115, spare: 1 },

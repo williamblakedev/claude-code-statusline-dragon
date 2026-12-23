@@ -14,8 +14,8 @@ const band = (props: { isWorking?: boolean; bodyColumns?: number; maxRows?: numb
   }) as const
 
 const cases = [
-  ['it is as long as the terminal is wide', {}, 100, 9],
-  ['a very wide terminal does not stretch it for ever', { bodyColumns: 220 }, 130, 9],
+  ['its hoard is as wide as the terminal', {}, 100, 9],
+  ['a very wide terminal does not spread it for ever', { bodyColumns: 220 }, 130, 9],
   ['a short terminal gets a small one', { maxRows: 9 }, 100, 7],
   ['a shorter one gets the smallest', { maxRows: 7 }, 86, 6],
   ['a narrow terminal gets a small one', { bodyColumns: 50 }, 50, 8],
@@ -59,7 +59,8 @@ for (const [columns, rows] of [[52, 9], [111, 9], [130, 9], [46, 8], [40, 7], [4
       // One whole wingbeat: they beat twice in the 36 frames of the loop.
       for (let i = 0; i < 18; i++) {
         const { pixels } = paint(columns, { time: i / 5 + 0.01, fire: 0, hoard: 0.5, stage }, rows * 2)
-        expect(pixels.slice(0, Math.floor(columns * 0.6)).some(color => color >= 0)).toBe(false)
+        // The left half holds the wings; an ancient one's crown may stand in the top row.
+        expect(pixels.slice(0, Math.floor(columns * 0.5)).some(color => color >= 0)).toBe(false)
       }
     }
   })
