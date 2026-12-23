@@ -14,16 +14,18 @@ const band = (props: { isWorking?: boolean; bodyColumns?: number; maxRows?: numb
   }) as const
 
 const cases = [
-  ['a roomy terminal gets the large dragon', {}, 52],
-  ['a short terminal gets the small one', { maxRows: 8 }, 48],
-  ['a narrow terminal gets the small one', { bodyColumns: 50 }, 48],
-  ['a narrower one still gets the smallest', { bodyColumns: 45 }, 40],
-  ['too narrow for either gets none', { bodyColumns: 39 }, undefined],
-  ['too short for either gets none', { maxRows: 6 }, undefined],
+  ['it is as long as the terminal is wide', {}, 100, 9],
+  ['a very wide terminal does not stretch it for ever', { bodyColumns: 220 }, 130, 9],
+  ['a short terminal gets a small one', { maxRows: 9 }, 100, 7],
+  ['a shorter one gets the smallest', { maxRows: 7 }, 86, 6],
+  ['a narrow terminal gets a small one', { bodyColumns: 50 }, 50, 8],
+  ['a narrower one still gets one', { bodyColumns: 45 }, 45, 7],
+  ['too narrow for any gets none', { bodyColumns: 39 }, undefined],
+  ['too short for any gets none', { maxRows: 6 }, undefined],
   ['an idle session gets none', { isWorking: false }, undefined],
 ] as const
 
-for (const [name, props, columns] of cases) {
+for (const [name, props, columns, rows] of cases) {
   test(name, async ($, on) => {
     on('ui.render', ($, e) => {
       const { Text } = $.ui.resolve(e)
@@ -32,23 +34,36 @@ for (const [name, props, columns] of cases) {
     const ui = await $.ui.mount(band(props))
     const raster = await ui.find({ type: 'Raster' })
     expect(raster?.props.columns).toBe(columns)
+    expect(raster?.props.rows).toBe(rows)
     if (columns === undefined) expect((await ui.find({ type: 'Text', text: /engine/ }))?.text).toBe('engine')
     await ui.unmount()
   })
 }
 
 test('every pose packs to a full grid at every size', () => {
-  for (const [columns, rows] of [[52, 8], [48, 7], [40, 6]] as const) {
+  for (const [columns, rows] of [[52, 9], [130, 9], [111, 9], [46, 8], [100, 7], [40, 6]] as const) {
     for (const stage of ['egg', 'whelp', 'wyrm', 'elder', 'ancient'] as const) {
       for (let i = 0; i < 14; i++) {
         const cells = cellsOf(
-          paint(columns, { time: i * 0.7, fire: i % 3 ? 0 : 1, hoard: i / 14, stage, lean: (i % 7) - 3, roar: i / 14, love: i / 5, whelps: i % 4, isAway: i === 13, treasures: i % 5, coins: { age: i / 10, count: i, seed: i }, breed: BREED_NAMES[i % 6], face: (['awake', 'drowsy', 'asleep', 'cross'] as const)[i % 4], isAlert: i % 5 === 0, guest: { kind: (['mouse', 'knight', 'bat'] as const)[i % 3]!, age: i / 2 } }),
+          paint(columns, { time: i * 0.7, fire: i % 3 ? 0 : 1, hoard: i / 14, stage, lean: (i % 7) - 3, roar: i / 14, love: i / 5, whelps: i % 4, isAway: i === 13, treasures: i % 5, coins: { age: i / 10, count: i, seed: i }, breed: BREED_NAMES[i % 6], face: (['awake', 'drowsy', 'asleep', 'cross'] as const)[i % 4], isAlert: i % 5 === 0, guest: { kind: (['mouse', 'knight', 'bat'] as const)[i % 3]!, age: i / 2 } }, rows * 2),
         )
         expect(cells.length).toBe(columns * rows * 16)
       }
     }
   }
 })
+
+for (const [columns, rows] of [[52, 9], [111, 9], [130, 9], [46, 8], [40, 7], [40, 6]] as const) {
+  test(`the wings never touch the top of a ${columns} x ${rows} picture`, () => {
+    for (const stage of ['whelp', 'wyrm', 'elder', 'ancient'] as const) {
+      // One whole wingbeat: they beat twice in the 36 frames of the loop.
+      for (let i = 0; i < 18; i++) {
+        const { pixels } = paint(columns, { time: i / 5 + 0.01, fire: 0, hoard: 0.5, stage }, rows * 2)
+        expect(pixels.slice(0, Math.floor(columns * 0.6)).some(color => color >= 0)).toBe(false)
+      }
+    }
+  })
+}
 
 test('the sky packs to a full strip wherever the flier is', () => {
   for (const stage of ['whelp', 'wyrm', 'elder', 'ancient'] as const) {

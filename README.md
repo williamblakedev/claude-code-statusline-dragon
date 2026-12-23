@@ -102,7 +102,7 @@ At the prompt of a terminal session:
 /plugin install hoard-wyrm --marketplace williamblakedev/claude-code-statusline-dragon
 ```
 
-It was built and tested on Claude Code 2.1.355. The picture shows only in the terminal, which must be at least 45 columns wide; it is drawn largest from 77. Flying needs the fullscreen layout (`/tui`).
+It was built and tested on Claude Code 2.1.355. The picture shows only in the terminal, which must be at least 45 columns wide; the dragon grows longer with the window, up to 135. Flying needs the fullscreen layout (`/tui`).
 
 ### Files
 

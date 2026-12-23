@@ -66,12 +66,15 @@ const KEPT_BREEDS = 100
 const MAX_REFUSALS = 20
 const LIVE = new Set(['pending', 'running', 'waiting'])
 
-// Largest first. `rows` is what paint() makes of `columns`; `spare` leaves room for other rows.
+// Largest first: rows of dragon, the least columns it fits in and the most it is stretched to. `spare` leaves room for other rows.
 const SIZES = [
-  { columns: 52, rows: 8, spare: 3 },
-  { columns: 48, rows: 7, spare: 1 },
-  { columns: 40, rows: 6, spare: 1 },
+  { rows: 9, least: 52, most: 130, spare: 3 },
+  { rows: 8, least: 46, most: 115, spare: 1 },
+  { rows: 7, least: 40, most: 100, spare: 1 },
+  { rows: 6, least: 40, most: 86, spare: 0 },
 ] as const
+/** Blank rows that lift the spinner clear of the wings. */
+const GAP = 1
 
 type Drawing = { requestId: string; key: string; columns: number; rows: number; refusals: number }
 
@@ -160,7 +163,7 @@ const pose = (): Pose => {
 }
 
 const cells = ({ key, columns, rows }: Pick<Drawing, 'key' | 'columns' | 'rows'>) => {
-  if (key === BAND_KEY) return cellsOf(paint(columns, pose()))
+  if (key === BAND_KEY) return cellsOf(paint(columns, pose(), rows * 2))
   const at = new Date(now())
 
   return cellsOf(paintLair(columns, rows * 2, at.getHours() + at.getMinutes() / 60, pose()))
@@ -563,7 +566,7 @@ export const register: Register = on => {
     // Only the terminal has Raster; a phone or browser watching this session keeps its own band.
     if (e.surface !== 'terminal') return next(e)
 
-    const size = SIZES.find(s => e.props.bodyColumns >= s.columns && e.props.maxRows >= s.rows + s.spare)
+    const size = SIZES.find(s => e.props.bodyColumns >= s.least && e.props.maxRows >= s.rows + GAP + s.spare)
 
     if (!e.props.isWorking || e.props.hasSurvey || e.props.isCollapsed || !size) {
       band = undefined
@@ -571,10 +574,15 @@ export const register: Register = on => {
       return next(e)
     }
 
-    band = { requestId: e.requestId, key: BAND_KEY, columns: size.columns, rows: size.rows, refusals: 0 }
-    const { Raster } = $.ui.resolve(e)
+    const columns = Math.min(size.most, Math.floor(e.props.bodyColumns))
+    band = { requestId: e.requestId, key: BAND_KEY, columns, rows: size.rows, refusals: 0 }
+    const { Box, Raster } = $.ui.resolve(e)
 
-    return <Raster key={BAND_KEY} columns={size.columns} rows={size.rows} cells={cells(band)} />
+    return (
+      <Box flexDirection="column" marginTop={GAP}>
+        <Raster key={BAND_KEY} columns={columns} rows={size.rows} cells={cells(band)} />
+      </Box>
+    )
   })
 
   on('ui.render', { component: 'Underlay' }, ($, e, next) => {

@@ -1,6 +1,6 @@
 {
   "name": "hoard-wyrm",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "A pixel-art dragon that reacts to Claude's work, grows from an egg on a hoard it keeps between sessions, and flies across the terminal",
   "author": { "name": "williamblakedev" },
   "license": "MIT"

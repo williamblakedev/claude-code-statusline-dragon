@@ -1,5 +1,6 @@
 // The wyrm, painted as pixels: two to a terminal row, packed as half blocks. scene.ts builds its cave around this.
-// Pure: a pose in, a picture out. Shapes are placed in a 72 x 22 space and scaled to fit.
+// Pure: a pose in, a picture out. Shapes are placed in a 72 x 25 space and scaled to fit its
+// height; a wider picture makes the dragon longer, not larger.
 
 export type Stage = 'egg' | 'whelp' | 'wyrm' | 'elder' | 'ancient'
 
@@ -44,7 +45,9 @@ export const MAX_WHELPS = 3
 export type Picture = { width: number; height: number; pixels: Int32Array }
 
 const ART_WIDTH = 72
-const ART_HEIGHT = 22
+/** Air above the body, for the wings to rise into. */
+const HEADROOM = 3
+const ART_HEIGHT = 22 + HEADROOM
 const CLEAR = -1
 /** Samples per pixel along each axis. */
 const SAMPLES = 2
@@ -116,37 +119,45 @@ const FIRE_STEPS = 3
 const MAX_BODIES = 1500
 const bodies = new Map<string, Picture>()
 
+// How the extra length of a wide picture is shared out, by where each part ends; the rest is air for the fire.
+const STRETCHES = [{ from: 5, to: 23, share: 0.4 }, { from: 23, to: 38, share: 0.29 }, { from: 38, to: 47, share: 0.17 }] as const
+/** Where `x` of the 72-wide dragon lands on one `extra` longer. */
+const along = (x: number, extra: number) => STRETCHES.reduce((at, { from, to, share }) => at + clamp((x - from) / (to - from), 0, 1) * share * extra, x)
+const scaleOf = (height: number) => height / ART_HEIGHT
+const extraOf = (width: number, height: number) => width / scaleOf(height) - ART_WIDTH
+
 /** Where a body stands: art space scaled by `size` about its feet. */
 type Place = { size: number; x: number; y: number }
-const placeOf = (stage: Stage): Place => {
+const placeOf = (stage: Stage, extra: number): Place => {
   const size = stage === 'whelp' ? 0.66 : 1
 
-  return { size, x: 34 * (1 - size), y: 20 * (1 - size) }
+  return { size, x: along(34, extra) * (1 - size), y: 20 * (1 - size) + HEADROOM }
 }
 const put = ({ size, x, y }: Place, [px, py]: Point): Point => [x + px * size, y + py * size]
 
-const headOf = (time: number, fire: number, lean: number): Point => {
-  const x = 50 + fire * 1.4
+const headOf = (time: number, fire: number, lean: number, extra: number): Point => {
+  const x = along(50, extra) + fire * 1.4
   const y = 5.6 + Math.sin((time * 2 * Math.PI) / LOOP_SECONDS) * 0.35 - fire * 0.5
 
   return lean < 0 ? [x + lean * 2, y - lean * 0.9] : [x + lean * 0.7, y + lean * 2.1]
 }
 const gapeOf = (fire: number) => 0.3 + fire * 3
 
-export function paint(width: number, pose: Pose): Picture {
+export function paint(width: number, pose: Pose, height = heightOf(width)): Picture {
   const { time, fire, hoard, stage = 'wyrm', lean = 0, roar, love, coins, treasures = 0, whelps = 0, isAway = false, breed = 'red', face = 'awake', isAlert = false, guest } = pose
-  const scale = width / ART_WIDTH
-  const place = placeOf(stage)
+  const scale = scaleOf(height)
+  const extra = extraOf(width, height)
+  const place = placeOf(stage, extra)
   const step = Math.ceil(fire * FIRE_STEPS) / FIRE_STEPS
   const hasBody = stage !== 'egg' && !isAway
-  const picture = hasBody ? bodyAt(width, time, step, lean, stage, breed, face) : blank(width, heightOf(width))
+  const picture = hasBody ? bodyAt(width, height, time, step, lean, stage, breed, face) : blank(width, height)
   const at = (x: number, y: number) => {
-    const [headX, headY] = headOf(time, step, lean)
+    const [headX, headY] = headOf(time, step, lean, extra)
 
     return put(place, [headX + x, headY + y])
   }
 
-  if (stage === 'egg') paintEgg(picture, scale, time, lean !== 0 || love !== undefined || isAlert, breed)
+  if (stage === 'egg') paintEgg(picture, scale, along(23, extra), time, lean !== 0 || love !== undefined || isAlert, breed)
   paintTreasures(picture, scale, hoard, treasures)
   paintWhelps(picture, time, whelps)
   paintHoard(picture, scale, time, hoard)
@@ -159,10 +170,10 @@ export function paint(width: number, pose: Pose): Picture {
     if (roar !== undefined) paintRoar(picture, scale, roar, at(7, 1.5))
   }
   if (isAlert && !isAway && time % 1 < 0.7) {
-    const [x, y] = stage === 'egg' ? ([31, 4] as const) : at(10, -5)
+    const [x, y] = stage === 'egg' ? ([along(23, extra) + 8, 4 + HEADROOM] as const) : at(10, -5)
     stamp(picture, Math.round(x * scale), Math.max(0, Math.round(y * scale)), ['WW', 'GG', 'GG', '  ', 'GG'], JEWELS)
   }
-  if (love !== undefined && !isAway) paintHearts(picture, scale, love, stage === 'egg' ? [34, 12] : at(13, 5))
+  if (love !== undefined && !isAway) paintHearts(picture, scale, love, stage === 'egg' ? [along(23, extra) + 11, 12 + HEADROOM] : at(13, 5))
 
   return picture
 }
@@ -171,12 +182,12 @@ export const heightOf = (width: number) => 2 * Math.round((width * ART_HEIGHT) /
 export const blank = (width: number, height: number): Picture => ({ width, height, pixels: new Int32Array(width * height).fill(CLEAR) })
 
 /** A copy of the body for this pose, drawn at most once. */
-function bodyAt(width: number, time: number, fire: number, lean: number, stage: Stage, breed: Breed, face: Face): Picture {
+function bodyAt(width: number, height: number, time: number, fire: number, lean: number, stage: Stage, breed: Breed, face: Face): Picture {
   const frame = Math.floor((time / LOOP_SECONDS) * LOOP_FRAMES) % LOOP_FRAMES
-  const key = `${width}:${stage}:${breed}:${face}:${frame}:${fire}:${lean}`
+  const key = `${width}:${height}:${stage}:${breed}:${face}:${frame}:${fire}:${lean}`
   // A lair dragged through many widths would keep them all.
   if (bodies.size > MAX_BODIES) bodies.clear()
-  const body = bodies.get(key) ?? paintBody(width, (frame / LOOP_FRAMES) * LOOP_SECONDS, fire, lean, stage, breed, face)
+  const body = bodies.get(key) ?? paintBody(width, height, (frame / LOOP_FRAMES) * LOOP_SECONDS, fire, lean, stage, breed, face)
   bodies.set(key, body)
 
   return { ...body, pixels: body.pixels.slice() }
@@ -220,7 +231,7 @@ function paintHearts(picture: Picture, scale: number, age: number, [x, y]: Point
 
 /** Rings of sound spreading from the mouth. */
 function paintRoar(picture: Picture, scale: number, age: number, [x, y]: Point) {
-  cover(picture, scale, [x, 0, ART_WIDTH, ART_HEIGHT], (px, py) => {
+  cover(picture, scale, [x, 0, picture.width / scale, ART_HEIGHT], (px, py) => {
     const dx = px - x
     const dy = py - y
     const distance = Math.hypot(dx, dy)
@@ -230,14 +241,14 @@ function paintRoar(picture: Picture, scale: number, age: number, [x, y]: Point) 
   })
 }
 
-function paintEgg(picture: Picture, scale: number, time: number, isStirring: boolean, breed: Breed) {
+function paintEgg(picture: Picture, scale: number, middle: number, time: number, isStirring: boolean, breed: Breed) {
   const { HIDE, OUTLINE } = BREEDS[breed]
   // It rocks now and then, and at once when something happens near it.
   const tilt = isStirring || time % 5 < 0.9 ? Math.sin(time * 16) * 0.12 : 0
 
-  cover(picture, scale, [14, 4, 32, ART_HEIGHT], (x, y) => {
-    const dy = y - 14
-    const dx = x - 23 + dy * tilt
+  cover(picture, scale, [middle - 9, 4 + HEADROOM, middle + 9, ART_HEIGHT], (x, y) => {
+    const dy = y - 14 - HEADROOM
+    const dx = x - middle + dy * tilt
     const wide = 5.2 + dy * 0.12
     const reach = (dx / wide) ** 2 + (dy / 7) ** 2
 
@@ -264,7 +275,10 @@ function cover(picture: Picture, scale: number, box: readonly [number, number, n
 }
 
 /** How far the heap stands above the floor at `x`. */
-const heapAt = (x: number, hoard: number) => (1.4 + hoard * 4.4) * Math.max(0, 1 - ((x - 23) / 25) ** 2) ** 0.8
+const heapAt = (x: number, hoard: number, wide: number) => (1.4 + hoard * 4.4) * Math.max(0, 1 - (((x * HEAP_WIDTH) / wide - 23) / 25) ** 2) ** 0.8
+const HEAP_WIDTH = 48
+/** How wide the heap is under a dragon this long. */
+const heapWidth = ({ width, height }: Picture) => along(HEAP_WIDTH, extraOf(width, height))
 
 const JEWELS = { G: GOLD[4]!, D: GOLD[1]!, W: GOLD[5]!, S: 0xc9d3dc, s: 0x7f8b99, R: 0xe0405a, B: GEMS[1]!, b: 0x2f5f9e, T: 0x7a4a22 }
 // Where each stands in art space, and its sprite; the heap is painted over their feet.
@@ -277,29 +291,34 @@ const TREASURES = [
 ] as const
 
 function paintTreasures(picture: Picture, scale: number, hoard: number, count: number) {
-  for (const { x, rows, isBehind } of TREASURES.slice(0, count)) {
-    const foot = Math.min(picture.height, Math.round((ART_HEIGHT - heapAt(x, hoard)) * scale) + 1)
+  for (const { x: spot, rows, isBehind } of TREASURES.slice(0, count)) {
+    const x = along(spot, extraOf(picture.width, picture.height))
+    const foot = Math.min(picture.height, Math.round((ART_HEIGHT - heapAt(x, hoard, heapWidth(picture))) * scale) + 1)
     stamp(picture, Math.round(x * scale) - 1, foot - rows.length, rows, JEWELS, isBehind)
   }
 }
 
 /** Coins falling onto the heap, each gone once it lands. */
 function paintCoins(picture: Picture, scale: number, hoard: number, { age, count, seed }: { age: number; count: number; seed: number }) {
+  const wide = heapWidth(picture)
+
   for (let i = 0; i < count; i++) {
-    const x = 6 + noise(seed, i) * 36
+    const x = 6 + noise(seed, i) * (wide - 12)
     const fallen = age - noise(i, seed) * Math.min(0.6, count * 0.08)
     const y = 40 * fallen * fallen
 
-    if (fallen < 0 || y > ART_HEIGHT - heapAt(x, hoard)) continue
+    if (fallen < 0 || y > ART_HEIGHT - heapAt(x, hoard, wide)) continue
     stamp(picture, Math.round(x * scale), Math.round(y * scale), [fallen % 0.2 < 0.1 ? 'W' : 'G', 'G'], JEWELS)
   }
 }
 
 /** Coins with a slow glitter, a few gems, a ragged top. */
 function paintHoard(picture: Picture, scale: number, time: number, hoard: number) {
-  cover(picture, scale, [0, 14, 48, ART_HEIGHT], (x, y) => {
+  const wide = heapWidth(picture)
+
+  cover(picture, scale, [0, 14 + HEADROOM, wide, ART_HEIGHT], (x, y) => {
     const column = Math.floor(x)
-    const rise = heapAt(x, hoard) + noise(column, 7) * 0.8
+    const rise = heapAt(x, hoard, wide) + noise(column, 7) * 0.8
     const depth = y - (ART_HEIGHT - rise)
 
     if (depth < 0) return CLEAR
@@ -316,18 +335,19 @@ function paintHoard(picture: Picture, scale: number, time: number, hoard: number
 
 /** A cone of rolling tongues, hot at the mouth, breaking up at the far end. */
 function paintFire(picture: Picture, scale: number, time: number, fire: number, [mouthX, mouthY]: Point, size: number) {
-  const reach = (ART_WIDTH - mouthX) * Math.min(1, fire * 1.15) * size
+  const right = picture.width / scale
+  const reach = (right - mouthX) * Math.min(1, fire * 1.15) * size
 
-  cover(picture, scale, [mouthX, 0, ART_WIDTH, ART_HEIGHT], (x, y) => {
-    const along = (x - mouthX) / reach
+  cover(picture, scale, [mouthX, 0, right, ART_HEIGHT], (x, y) => {
+    const far = (x - mouthX) / reach
 
-    if (along > 1) return CLEAR
+    if (far > 1) return CLEAR
 
     const roll = Math.sin(x * 0.9 - time * 13) * 0.8 + Math.sin(x * 0.45 - time * 8 + 2) * 0.9
-    const spread = (1.1 + along * 6) * size
-    const off = Math.abs(y - mouthY - along * 2.6 - roll * along * 1.2) / spread
-    const torn = noise(Math.floor(x * 1.1 - time * 15), Math.floor(y * 1.1)) * along * 0.7
-    const heat = 1 - off - torn - along * 0.25
+    const spread = (1.1 + far * 6) * size
+    const off = Math.abs(y - mouthY - far * 2.6 - roll * far * 1.2) / spread
+    const torn = noise(Math.floor(x * 1.1 - time * 15), Math.floor(y * 1.1)) * far * 0.7
+    const heat = 1 - off - torn - far * 0.25
 
     return heat <= 0.02 ? CLEAR : pick(FLAME, heat * 1.15)
   })
@@ -376,8 +396,13 @@ function paintGuest(picture: Picture, scale: number, { kind, age }: { kind: Gues
     return
   }
 
+  // It comes as far as the snout, from the right edge.
+  const right = picture.width / scale + 2
+  const stop = along(50, extraOf(picture.width, picture.height)) + 4
   const isFleeing = age > GUEST_TURNS + 0.5
-  const x = isFleeing ? 54 + (age - GUEST_TURNS - 0.5) * 9 : 74 - Math.min(age, GUEST_TURNS) * 5.9
+  const x = isFleeing
+    ? stop + ((right - stop) * (age - GUEST_TURNS - 0.5)) / (GUEST_SECONDS - GUEST_TURNS - 0.5)
+    : right - ((right - stop) * Math.min(age, GUEST_TURNS)) / GUEST_TURNS
   const hop = Math.floor(age * 6) % 2 && (isFleeing || age < GUEST_TURNS) ? 1 : 0
   // The mouse leaves with a coin on its back.
   const drawn = isFleeing ? rows.map(row => [...row].reverse().join('')) : rows
@@ -387,10 +412,10 @@ function paintGuest(picture: Picture, scale: number, { kind, age }: { kind: Gues
 }
 
 /** A canvas of samples and the brushes that paint on it in art space. */
-function easel(width: number, height: number, artWidth: number, { size, x, y }: Place, OUTLINE: number) {
+function easel(width: number, height: number, scaling: number, { size, x, y }: Place, OUTLINE: number) {
   const wide = width * SAMPLES
   const tall = height * SAMPLES
-  const scale = wide / artWidth
+  const scale = scaling * SAMPLES
   const canvas = new Int32Array(wide * tall).fill(CLEAR)
 
   const fill = (left: number, top: number, right: number, bottom: number, at: (x: number, y: number) => number) => {
@@ -454,74 +479,91 @@ function easel(width: number, height: number, artWidth: number, { size, x, y }: 
 }
 
 /** Everything but the hoard, the fire and the smoke. */
-function paintBody(width: number, time: number, fire: number, lean: number, stage: Stage, breed: Breed, face: Face): Picture {
+function paintBody(width: number, height: number, time: number, fire: number, lean: number, stage: Stage, breed: Breed, face: Face): Picture {
   const { HIDE, WING, FAR, OUTLINE } = BREEDS[breed]
-  const place = placeOf(stage)
+  const scale = scaleOf(height)
+  const extra = extraOf(width, height)
+  const place = placeOf(stage, extra)
   const isAncient = stage === 'ancient'
   const isElder = isAncient || stage === 'elder'
-  const { limb, polygon, finish } = easel(width, heightOf(width), ART_WIDTH, place, OUTLINE)
+  const { limb, polygon, finish } = easel(width, height, scale, place, OUTLINE)
   const turn = (time * 2 * Math.PI) / LOOP_SECONDS
   const breath = Math.sin(turn * 2)
   const beat = Math.sin(turn * 2 - 0.6)
 
+  /** Knots spread along a longer dragon, no thicker. */
+  const spread = (knots: readonly Knot[]): Knot[] => knots.map(([x, y, r]) => [along(x, extra), y, r])
+  /** Knots moved whole to where `x` went, so a leg stays a leg. */
+  const move = (x: number, knots: readonly Knot[]): Knot[] => knots.map(([kx, y, r]) => [kx + along(x, extra) - x, y, r])
+  const span = 1 + Math.max(0, extra) / 130
+
   /** A wing from its shoulder: `lift` raises the tips. */
   const wing = (sx: number, sy: number, lift: number, membrane: Ramp, bone: Ramp) => {
-    const wrist: Point = [sx - 5, sy - 7.8 - lift * 0.5]
+    const wrist: Point = [sx - 5 * span, sy - 7.8 - lift * 0.5]
     const tips: readonly Point[] = [
-      [sx - 25, sy - 5.6 - lift * 1.9],
-      [sx - 22, sy + 0.4 - lift * 1.4],
-      [sx - 15.5, sy + 3.4 - lift * 0.8],
+      [sx - 25 * span, sy - 5.6 - lift * 1.9],
+      [sx - 22 * span, sy + 0.4 - lift * 1.4],
+      [sx - 15.5 * span, sy + 3.4 - lift * 0.8],
     ]
     const edge: Point[] = [[sx, sy], wrist]
 
     tips.forEach((tip, i) => {
       edge.push(tip)
-      const next = tips[i + 1] ?? ([sx - 7, sy + 3.5] as const)
+      const next = tips[i + 1] ?? ([sx - 7 * span, sy + 3.5] as const)
       // The membrane sags toward the wrist between two fingers.
-      edge.push([(tip[0] + next[0]) / 2 + 2.6, (tip[1] + next[1]) / 2 - 1.1])
+      edge.push([(tip[0] + next[0]) / 2 + 2.6 * span, (tip[1] + next[1]) / 2 - 1.1])
     })
-    edge.push([sx - 7, sy + 3.5])
-    polygon(edge, (x, y) => pick(membrane, 0.95 - (y - wrist[1]) / 15 - Math.abs(x - wrist[0]) / 70))
+    edge.push([sx - 7 * span, sy + 3.5])
+    polygon(edge, (x, y) => pick(membrane, 0.95 - (y - wrist[1]) / 15 - Math.abs(x - wrist[0]) / (70 * span)))
     for (const tip of tips) limb([[wrist[0], wrist[1], 0.55], [tip[0], tip[1], 0.25]], bone, 0)
     limb([[sx, sy, 1.2], [wrist[0], wrist[1], 0.7]], bone, 0)
     limb([[wrist[0], wrist[1], 0.5], [wrist[0] + 1.6, wrist[1] - 1.3, 0.2]], BONE, 0)
   }
 
-  const [headX, headY] = headOf(time, fire, lean)
+  const [headX, headY] = headOf(time, fire, lean, extra)
   const swing = Math.sin(turn)
   const chest = 0.18 * breath
 
-  wing(38, 9.4, beat * 0.9 + 0.6, FAR, FAR)
+  wing(along(38, extra), 9.4, beat * 0.9 + 0.6, FAR, FAR)
 
   // Tail, curling up at the left with a spade.
   const tip: Point = [5 + swing * 1.3, 6.4 - swing * 0.4]
-  limb([[23, 15.2, 3], [16, 17, 2.3], [9.5, 16.4, 1.7], [5, 13.4, 1.2], [3.8 + swing * 0.5, 9.8, 0.8], [tip[0], tip[1], 0.5]], HIDE)
+  limb(spread([[23, 15.2, 3], [16, 17, 2.3], [9.5, 16.4, 1.7], [5, 13.4, 1.2], [3.8 + swing * 0.5, 9.8, 0.8], [tip[0], tip[1], 0.5]]), HIDE)
   polygon([[tip[0] - 2.3, tip[1] + 0.6], [tip[0] + 1.2, tip[1] - 4], [tip[0] + 2.6, tip[1] + 1.2]], () => HIDE[3]!)
 
   // Far legs, body, chest.
-  limb([[39, 14, 1.7], [41, 17.4, 1.2], [42.6, 19.4, 0.9]], FAR)
-  limb([[24, 14.4, 3.9], [31, 13.2, 4.1 + chest], [38, 12.2, 3.9 + chest]], HIDE)
-  limb([[29, 16.6, 1], [35, 16.2, 1.3 + chest], [39.6, 14.4, 1.4 + chest]], BELLY, 0)
+  limb(move(38, [[39, 14, 1.7], [41, 17.4, 1.2], [42.6, 19.4, 0.9]]), FAR)
+  limb(spread([[24, 14.4, 3.9], [31, 13.2, 4.1 + chest], [38, 12.2, 3.9 + chest]]), HIDE)
+  limb(spread([[29, 16.6, 1], [35, 16.2, 1.3 + chest], [39.6, 14.4, 1.4 + chest]]), BELLY, 0)
 
   // Neck, with plates down its front.
-  const neck: readonly Knot[] = [[38.4, 11.4, 3.2], [42.6, 9.8, 2.5], [44.6 + Math.min(0, lean) * 0.6, 7 + Math.max(0, lean) * 0.8, 2.1], [headX - 3, headY - 0.2, 2]]
+  const neck: readonly Knot[] = [...spread([[38.4, 11.4, 3.2], [42.6, 9.8, 2.5], [44.6 + Math.min(0, lean) * 0.6, 7 + Math.max(0, lean) * 0.8, 2.1]]), [headX - 3, headY - 0.2, 2]]
   limb(neck, HIDE)
-  limb([[40.8, 13, 1], [44.4, 10.8, 0.8], [46.3, 8.2, 0.7]], BELLY, 0)
+  limb(spread([[40.8, 13, 1], [44.4, 10.8, 0.8], [46.3, 8.2, 0.7]]), BELLY, 0)
 
   // Spines from the skull to the haunch.
   const spines: readonly Point[] = [[43.2 + Math.min(0, lean) * 0.6, 4.7 + Math.max(0, lean) * 0.8], [41.4, 7.2], [38.2, 8.4], [22.4, 11], [19, 13.6], [14.6, 14.8], [10, 14.8]]
-  for (const [x, y] of spines) {
+  // A longer back has more of them, not wider gaps.
+  const rows = spines.flatMap(([x, y], i): Point[] => {
+    const [nextX, nextY] = spines[i + 1] ?? [x, y]
+    const from = along(x, extra)
+    const to = along(nextX, extra)
+    const many = Math.max(1, Math.round((from - to) / (x - nextX || 1)))
+
+    return Array.from({ length: many }, (_, n): Point => [from + ((to - from) * n) / many, y + ((nextY - y) * n) / many])
+  })
+  for (const [x, y] of rows) {
     const tall = isElder ? 1.7 : 1
     polygon([[x - 1.6 * tall, y - 1.8 * tall], [x - 1, y + 0.8], [x + 1.1, y + 0.5]], () => (isAncient ? GOLD[4]! : BONE[1]!))
   }
 
   // Haunch and near legs.
-  limb([[24.4, 15, 3.6], [25, 15.6, 3.4]], HIDE, 0.4)
-  limb([[25, 17.4, 1.6], [28.6, 19.4, 1.1]], HIDE, 0.4)
-  limb([[36.4, 14, 2], [37.6, 17.2, 1.3], [39.6, 19.2, 1]], HIDE, 0.4)
-  for (const x of [29.8, 40.8]) limb([[x, 19.4, 0.5], [x + 1.3, 20, 0.3]], BONE, 0)
+  limb(move(24, [[24.4, 15, 3.6], [25, 15.6, 3.4]]), HIDE, 0.4)
+  limb(move(24, [[25, 17.4, 1.6], [28.6, 19.4, 1.1]]), HIDE, 0.4)
+  limb(move(36, [[36.4, 14, 2], [37.6, 17.2, 1.3], [39.6, 19.2, 1]]), HIDE, 0.4)
+  for (const [leg, x] of [[24, 29.8], [36, 40.8]] as const) limb(move(leg, [[x, 19.4, 0.5], [x + 1.3, 20, 0.3]]), BONE, 0)
 
-  wing(34, 10, beat * 1.2, WING, HIDE)
+  wing(along(34, extra), 10, beat * 1.2, WING, HIDE)
 
   // Head: far horn, jaw, skull, near horn, eye.
   const gape = gapeOf(fire)
@@ -537,14 +579,14 @@ function paintBody(width: number, time: number, fire: number, lean: number, stag
 
   // The eye goes on last, on whole pixels, so averaging never muddies it: a dark socket, then the glow.
   const [lookX, lookY] = put(place, [headX + 0.4, headY - 0.5])
-  const eyeX = Math.floor((lookX * width) / ART_WIDTH)
-  const eyeY = Math.floor((lookY * width) / ART_WIDTH)
+  const eyeX = Math.floor(lookX * scale)
+  const eyeY = Math.floor(lookY * scale)
   const isBlinking = lean < 0 || face === 'asleep' || (face === 'drowsy' ? time % 3.6 < 2.4 : time % 3.6 < 0.19)
   picture.pixels[eyeY * width + eyeX - 1] = OUTLINE
   picture.pixels[eyeY * width + eyeX] = isBlinking ? OUTLINE : face === 'cross' ? 0xff3b30 : 0xfff27a
 
   // So do the marks of age: a beard under the jaw, then a crown.
-  const chin = Math.round(((headY + 1.6 + gape * 0.6) * width) / ART_WIDTH)
+  const chin = Math.round((headY + 1.6 + gape * 0.6 + HEADROOM) * scale)
   if (isElder) stamp(picture, eyeX + 2, chin, ['LL', 'L '], { L: BONE[1]! })
   if (isAncient) stamp(picture, eyeX - 3, eyeY - 3, ['G G G', 'GRGRG'], JEWELS)
 
@@ -588,7 +630,7 @@ export function paintSky(columns: number, stage: Stage, x: number, time: number,
 /** The dragon stretched out in flight, `flap` from 0 to 1 through one wingbeat. */
 function paintFlier(width: number, flap: number, breed: Breed): Picture {
   const { HIDE, WING, FAR, OUTLINE } = BREEDS[breed]
-  const { limb, polygon, finish } = easel(width, flierHeight(width), FLIER_WIDTH, { size: 1, x: 0, y: 0 }, OUTLINE)
+  const { limb, polygon, finish } = easel(width, flierHeight(width), width / FLIER_WIDTH, { size: 1, x: 0, y: 0 }, OUTLINE)
   const beat = Math.sin(flap * 2 * Math.PI)
   const trail = Math.sin(flap * 2 * Math.PI - 1.2)
   const y = 14.5 - beat * 0.8
