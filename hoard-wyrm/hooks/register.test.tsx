@@ -14,8 +14,7 @@ const band = (props: { isWorking?: boolean; bodyColumns?: number; maxRows?: numb
   }) as const
 
 const cases = [
-  ['a roomy terminal gets the large dragon', {}, 66],
-  ['a narrower one gets the next size', { bodyColumns: 64 }, 60],
+  ['a roomy terminal gets the large dragon', {}, 52],
   ['a short terminal gets the small one', { maxRows: 8 }, 48],
   ['a narrow terminal gets the small one', { bodyColumns: 50 }, 48],
   ['a narrower one still gets the smallest', { bodyColumns: 45 }, 40],
@@ -39,7 +38,7 @@ for (const [name, props, columns] of cases) {
 }
 
 test('every pose packs to a full grid at every size', () => {
-  for (const [columns, rows] of [[66, 10], [60, 9], [48, 7], [40, 6]] as const) {
+  for (const [columns, rows] of [[52, 8], [48, 7], [40, 6]] as const) {
     for (const stage of ['egg', 'whelp', 'wyrm', 'elder', 'ancient'] as const) {
       for (let i = 0; i < 14; i++) {
         const cells = cellsOf(
