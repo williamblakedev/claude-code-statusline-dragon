@@ -1,9 +1,15 @@
 import type { EngineInterface, Register, Timer } from 'claude-code'
-import { type Breed, BREED_NAMES, cellsOf, flierWidth, type Guest, GUEST_SECONDS, GUEST_TURNS, LEAN_STEPS, MAX_WHELPS, paint, paintSky, type Pose, skyRows, type Stage } from './art'
+import { type Breed, BREED_NAMES, flierWidth, type Guest, GUEST_SECONDS, GUEST_TURNS, LEAN_STEPS, lingerOf, MAX_WHELPS, paint, paintSky, type Pose, skyRows, type Stage } from './art'
 import {
-  add, barsOf, BLANK, type Chronicle, chronicleFrom, dayOf, dragonOf, EMPTY, FACES, GUESTS, HEAVY_AT, DROWSY_AT, hoardOf, isBreed, isSearch, join, type Lair, lairFrom, type Mood,
-  moodOf, nextStageAt, noted, outcomeOf, projectOf, runawayFrom, stageOf, tallyOn, TREASURES, treasuresOf,
+  BARE, bondOf, bought, cared, decorOf, type Den, denFrom, type Feat, findWare, FIREWORKS_AT, MEDALS, nextBondAt, owns, purseOf, questsOn, RINGS_AT, settle, type Settled, WARES, wearing,
+  WRITES_AT,
+} from './den'
+import { COMET_SECONDS, FIREWORK_ROWS, FIREWORK_SECONDS, type Hat, paintFireworks, RING_SECONDS, writable } from './fx'
+import {
+  add, barsOf, BLANK, captionOf, type Chronicle, chronicleFrom, dayOf, dragonOf, EMPTY, FACES, GUESTS, hasPushed, HEAVY_AT, DROWSY_AT, hoardOf, isBreed, type Job, jobOf, join, type Lair,
+  lairFrom, type Mood, moodOf, nextStageAt, NO_TALLY, noted, outcomeOf, projectOf, runawayFrom, stageOf, streakOf, sum, type Tally, tallyOf, tallyOn, TREASURES, treasuresOf, weatherOf,
 } from './lair'
+import { captionCells, cellsOf, svgOf } from './pixels'
 import { paintLair } from './scene'
 
 // Turns shorter than this end quietly.
@@ -21,6 +27,16 @@ const IDLE_FLARE_SECONDS = 9
 const COIN_SECONDS = 1.4
 const TEST_GOLD = 10
 const COMMIT_GOLD = 5
+const PUSH_GOLD = 3
+/** Most jobs are over in a blink; each is acted out for at least this long. */
+const LINGER_SECONDS = 1.4
+/** A job this long starts to burn hotter, and is white hot this much later. */
+const HOT_AFTER_SECONDS = 8
+const HOT_OVER_SECONDS = 40
+const SAID_SECONDS = 2.6
+const RAINBOW_SECONDS = 300
+const ROAR_EVERY_SECONDS = 60
+const CAPTION_COLOR = 0x9a9284
 
 const NAMES: Record<Stage, string> = { egg: 'An egg', whelp: 'A whelp', wyrm: 'A grown wyrm', elder: 'An elder wyrm', ancient: 'An ancient wyrm' }
 const NEXT: Record<Stage, string> = { egg: 'hatch', whelp: 'grow up', wyrm: 'become an elder', elder: 'become ancient', ancient: '' }
@@ -40,6 +56,13 @@ const MOODS: Record<Mood, string> = {
   sulking: 'sulking after a run of failures',
   content: 'content',
 }
+const OUTSIDE = {
+  rain: 'It rains outside, since something failed.',
+  storm: 'A storm is up, after so many failures.',
+  fog: 'Fog comes in as the context fills.',
+  snow: 'It snows, as it does wherever a frost dragon lives.',
+  rainbow: 'There is a rainbow: the tests passed.',
+} as const
 const WATCH_MS = 60_000
 // Of the minutes it is on screen, about one in this many brings a guest.
 const GUEST_ODDS = 25
@@ -49,18 +72,20 @@ const REST_SECONDS = 60
 const CHART_DAYS = 14
 const SHOWN_ENTRIES = 5
 // Rows of the lair under its picture.
-const LAIR_TEXT_ROWS = 15
+const LAIR_TEXT_ROWS = 18
 
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
 
 const PANE = 'wyrm-lair'
 const BAND_KEY = 'wyrm'
+const CAPTION_KEY = 'wyrm-says'
 const LAIR_KEY = 'wyrm-lair'
 const SKY_KEY = 'wyrm-sky'
 const SKY_SITE = 'site:underlay'
 const STORE_KEY = 'lair'
 const CHRONICLE_KEY = 'chronicle'
 const BREEDS_KEY = 'breeds'
+const DEN_KEY = 'den'
 const KEPT_BREEDS = 100
 // Blits refused this many frames in a row mean the drawing is gone.
 const MAX_REFUSALS = 20
@@ -73,7 +98,7 @@ const SIZES = [
   { rows: 7, least: 40, most: 100, spare: 1 },
   { rows: 6, least: 40, most: 86, spare: 0 },
 ] as const
-/** Blank rows that lift the spinner clear of the wings. */
+/** The row of words that lifts the spinner clear of the wings. */
 const GAP = 1
 
 type Drawing = { requestId: string; key: string; columns: number; rows: number; refusals: number }
@@ -83,7 +108,10 @@ let band: Drawing | undefined
 let pane: Drawing | undefined
 // The window as the underlay last saw it; absent outside the fullscreen layout, where nothing can fly.
 let sky: { columns: number; rows: number } | undefined
-let flight: { stage: Stage; columns: number; time: number } | undefined
+type Flight = { kind: 'flight'; stage: Stage; text: string }
+let show: ((Flight | { kind: 'fireworks' }) & { columns: number; time: number }) | undefined
+/** What to write on the next flight. */
+let message = ''
 let wings: Timer | undefined
 let ticker: Timer | undefined
 
@@ -98,7 +126,17 @@ let coinsFrom = -Infinity
 let coinCount = 0
 let coinSeed = 0
 let isTakeoffDue = false
-let searches = 0
+let ringsFrom = -Infinity
+let cometFrom = -Infinity
+let passedFrom = -Infinity
+let soundedAt = -Infinity
+let shownCaption = ''
+let said: { text: string; until: number } | undefined
+
+type Task = Job & { from: number }
+/** What is under way, oldest first, and what ended last. */
+const jobs = new Set<Task>()
+let last: { job: Task; until: number } | undefined
 let guest: { kind: Guest; from: number; isDone: boolean } | undefined
 let guests = 0
 
@@ -106,6 +144,8 @@ let guests = 0
 let isWaiting = false
 let context = 0
 let fails = 0
+/** Test runs that failed since the last that passed, whatever was tried between them. */
+let lostRuns = 0
 let idleFrom: number | undefined
 let runaway: { hours: number; project: string } | undefined
 let hasSaidHeavy = false
@@ -120,6 +160,17 @@ let epoch = 0
 /** The treasure picked up in the lair. */
 let held: number | undefined
 const agents = new Set<string>()
+let isWindows = false
+/** Whether anyone is there to hear it. */
+let isHeard = false
+type Page = 'lair' | 'shop' | 'quests' | 'medals'
+let page: Page = 'lair'
+
+let den: Den = BARE
+// This session's, not in the den yet.
+let deeds: Tally = NO_TALLY
+const feats = new Set<Feat>()
+let changes: ((den: Den) => Den)[] = []
 
 // `saved` is the store's; `earned` is this session's, not written yet.
 let saved: Lair = EMPTY
@@ -128,6 +179,7 @@ const gold = () => saved.gold + earned.gold
 let past: Chronicle = BLANK
 let news: Chronicle = BLANK
 const now = () => epoch + time * 1000
+const story = () => join(past, news)
 const breed = () => chosen ?? dragonOf(project).breed
 const mood = () => moodOf({ isWaiting, isRunaway: runaway !== undefined, context, fails, isResting: idleFrom !== undefined && time - idleFrom > REST_SECONDS })
 
@@ -139,38 +191,96 @@ const falling = () => {
   return age === undefined ? undefined : { age, count: coinCount, seed: coinSeed }
 }
 
+/** Notes a deed for the day and for good, with what to tell of it. */
+const log = (part: Partial<Tally>, texts: readonly string[] = []) => {
+  news = join(news, noted(now(), part, texts))
+  deeds = sum(deeds, part)
+}
+
+const say = (text: string) => {
+  said = { text, until: time + SAID_SECONDS }
+}
+
+/** What it acts out: the newest job, or the last one while it lingers. */
+const acting = (): Task | undefined => [...jobs].at(-1) ?? (last && time < last.until ? last.job : undefined)
+
+const caption = (): string => {
+  if (isWaiting) return 'waiting for you'
+  if (said && time < said.until) return said.text
+  const job = acting()
+
+  return job ? captionOf(job.says, jobs.has(job) ? time - job.from : 0, Math.max(0, jobs.size - 1)) : ''
+}
+
+const heat = () => {
+  const job = [...jobs].find(({ kind }) => kind === 'run')
+
+  return job ? Math.min(1, Math.max(0, (time - job.from - HOT_AFTER_SECONDS) / HOT_OVER_SECONDS)) : 0
+}
+
 const pose = (): Pose => {
   const feels = mood()
+  const job = isWaiting ? undefined : acting()
 
   return {
     time,
     fire,
     lean,
+    heat: heat(),
     hoard: hoardOf(gold()),
     stage: stageOf(gold()),
     roar: since(roarFrom, 1),
     love: since(loveFrom, LOVE_SECONDS),
+    rings: since(ringsFrom, RING_SECONDS),
+    comet: since(cometFrom, COMET_SECONDS),
+    raven: job?.kind === 'web' ? time - job.from : undefined,
+    isForging: job?.kind === 'forge',
     coins: falling(),
     treasures: treasuresOf(gold()),
     whelps: Math.min(agents.size, MAX_WHELPS),
-    isAway: flight !== undefined,
+    isAway: show?.kind === 'flight',
     breed: breed(),
+    hat: den.hat,
     // Whatever it feels, it wakes to work.
-    face: feels !== 'cross' && (searches > 0 || fire > 0) ? 'awake' : FACES[feels],
+    face: feels !== 'cross' && (job !== undefined || fire > 0) ? 'awake' : FACES[feels],
     isAlert: feels === 'waiting',
     guest: guest && { kind: guest.kind, age: time - guest.from },
   }
 }
 
-const cells = ({ key, columns, rows }: Pick<Drawing, 'key' | 'columns' | 'rows'>) => {
-  if (key === BAND_KEY) return cellsOf(paint(columns, pose(), rows * 2))
+const weather = () => weatherOf({ fails, context, hasJustPassed: since(passedFrom, RAINBOW_SECONDS) !== undefined, breed: breed() })
+
+const lairPicture = (columns: number, height: number) => {
   const at = new Date(now())
 
-  return cellsOf(paintLair(columns, rows * 2, at.getHours() + at.getMinutes() / 60, pose()))
+  return paintLair(columns, height, at.getHours() + at.getMinutes() / 60, pose(), { weather: weather(), decor: decorOf(den) })
 }
 
-const skyCells = ({ columns, stage, time: aloft }: NonNullable<typeof flight>) =>
-  cellsOf(paintSky(columns, stage, aloft * FLIGHT_SPEED - flierWidth(stage), aloft, breed()))
+const cells = ({ key, columns, rows }: Pick<Drawing, 'key' | 'columns' | 'rows'>) => cellsOf(key === BAND_KEY ? paint(columns, pose(), rows * 2) : lairPicture(columns, rows * 2))
+
+const showRows = (on: NonNullable<typeof show>) => (on.kind === 'flight' ? skyRows(on.stage) : FIREWORK_ROWS)
+const showCells = (on: NonNullable<typeof show>) =>
+  cellsOf(
+    on.kind === 'fireworks'
+      ? paintFireworks(on.columns, on.time)
+      : paintSky(on.columns, on.stage, on.time * FLIGHT_SPEED - flierWidth(on.stage), on.time, breed(), { hat: den.hat, hasSparks: owns(den, 'sparks'), text: writable(on.text, on.columns) }),
+  )
+const showSeconds = (on: NonNullable<typeof show>) => (on.kind === 'fireworks' ? FIREWORK_SECONDS : (on.columns + flierWidth(on.stage)) / FLIGHT_SPEED + lingerOf(on.text))
+
+/** Plays one of the mod's sounds, unless it is muted. A terminal on Windows plays none, so there Windows does. */
+const play = ($: EngineInterface, name: 'chime' | 'roar' | 'fanfare') => {
+  if (den.isMuted || !isHeard) return
+  if (!isWindows) void $.audio.play({ asset: `sounds/${name}.wav` }, { gain: 0.5 }).catch(() => {})
+  else if (name === 'chime') void $.process.run(['powershell', '-NoProfile', '-Command', "(New-Object Media.SoundPlayer 'C:\\Windows\\Media\\chimes.wav').PlaySync()"]).catch(() => {})
+}
+
+/** Repaints the words over the dragon, if they changed. */
+const speak = ($: EngineInterface, { requestId, columns }: Drawing) => {
+  const text = caption()
+  if (text === shownCaption) return
+  shownCaption = text
+  void $.ui.blit({ requestId, key: CAPTION_KEY, cells: captionCells(text, columns, CAPTION_COLOR) }).catch(() => {})
+}
 
 const blit = async ($: EngineInterface, drawing: Drawing) => {
   const { requestId, key } = drawing
@@ -184,10 +294,71 @@ const blit = async ($: EngineInterface, drawing: Drawing) => {
 let banking: Promise<void> = Promise.resolve()
 
 /** Banks one share at a time, so the end of a session waits for a write already under way. */
-const bank = ($: EngineInterface): Promise<void> => {
-  banking = banking.then(() => bankOnce($)).then(() => write($))
+const bank = ($: EngineInterface, change?: (den: Den) => Den): Promise<void> => {
+  // The day's history first, for the quests go by it; and again, for what they paid.
+  banking = banking
+    .then(() => write($))
+    .then(() => tend($, change))
+    .then(() => bankOnce($))
+    .then(() => write($))
 
   return banking
+}
+
+/** Makes a change to the den, whatever other sessions made of it, and settles its quests and medals. */
+const tend = async ($: EngineInterface, change?: (den: Den) => Den) => {
+  const share = deeds
+  if (change) changes.push(change)
+  const wanted = [...changes]
+  if (wanted.length === 0 && feats.size === 0 && Object.values(share).every(count => count === 0)) return
+  deeds = NO_TALLY
+  const known = new Set(feats)
+  const changeAll = (den: Den) => wanted.reduce((all, one) => one(all), den)
+  // Its own clock lags after the computer slept, and quests go by the day.
+  epoch = (await $.clock.now().catch(now)) - time * 1000
+
+  try {
+    for (let tries = 0; tries < 8; tries++) {
+      const kept = await $.store.get(DEN_KEY, { isVersioned: true })
+      const all = story()
+      const settled = settle(denFrom(kept.value), share, { now: now(), tallyOf: day => tallyOf(all, day), streak: streakOf(all, now()), feats: known }, changeAll)
+      const { isSet } = await $.store.set(DEN_KEY, settled.den, { ifVersion: kept.version })
+
+      if (isSet) {
+        den = settled.den
+        for (const feat of known) feats.delete(feat)
+        changes = changes.filter(one => !wanted.includes(one))
+        announce($, settled)
+
+        return
+      }
+    }
+    throw new Error('the den stayed busy')
+  } catch {
+    // It holds for this session, and is tried again with the next change or turn.
+    deeds = sum(share, deeds)
+    if (change) den = change(den)
+  }
+}
+
+const announce = ($: EngineInterface, { quests, medals, gift }: Settled) => {
+  for (const { says, gold: paid } of quests) {
+    $.ui.toast(`Quest done: ${says}. +${paid} gold.`)
+    log({}, [`Quest done: ${says}.`])
+    earn($, paid)
+  }
+  for (const { name, gold: paid } of medals) {
+    $.ui.toast(`A medal: ${name}. +${paid} gold.`)
+    log({}, [`Won the medal ${name}.`])
+    earn($, paid)
+  }
+  if (gift) {
+    $.ui.toast(`${dragonOf(project).name} is ${bondOf(den.bond).name}. ${gift}`)
+    log({}, [`It is ${bondOf(den.bond).name}.`])
+  }
+  if (medals.length === 0) return
+  play($, 'fanfare')
+  if (den.bond >= FIREWORKS_AT) start($, { kind: 'fireworks' })
 }
 
 /** Adds this session's news to the history other sessions share. */
@@ -244,25 +415,34 @@ const bankOnce = async ($: EngineInterface) => {
 const land = ($: EngineInterface) => {
   wings?.cancel()
   wings = undefined
-  flight = undefined
+  show = undefined
   $.ui.invalidate('ui.render')
 }
 
-/** Sends it across the window; says whether it could go. */
-const takeOff = ($: EngineInterface): boolean => {
-  const stage = stageOf(gold())
-  if (flight || !sky || stage === 'egg' || sky.rows < skyRows(stage) + 4) return false
+/** Puts something on the sky; says whether there was room. */
+const start = ($: EngineInterface, what: Flight | { kind: 'fireworks' }): boolean => {
+  if (show || !sky) return false
+  const next = { ...what, columns: Math.min(512, sky.columns), time: 0 }
+  if (sky.rows < showRows(next) + 4) return false
 
-  flight = { stage, columns: Math.min(512, sky.columns), time: 0 }
-  earned = add(earned, { ...EMPTY, flights: 1 })
+  show = next
   wings = $.clock.every(FLIGHT_FRAME_MS, () => {
-    if (!flight) return
+    if (!show) return
 
-    flight.time += FLIGHT_FRAME_MS / 1000
-    if (flight.time * FLIGHT_SPEED > flight.columns + flierWidth(flight.stage)) return land($)
-    void $.ui.blit({ requestId: SKY_SITE, key: SKY_KEY, cells: skyCells(flight) }).catch(() => {})
+    show.time += FLIGHT_FRAME_MS / 1000
+    if (show.time > showSeconds(show)) return land($)
+    void $.ui.blit({ requestId: SKY_SITE, key: SKY_KEY, cells: showCells(show) }).catch(() => {})
   })
   $.ui.invalidate('ui.render')
+
+  return true
+}
+
+/** Sends it across the window; says whether it could go. */
+const takeOff = ($: EngineInterface, text = ''): boolean => {
+  const stage = stageOf(gold())
+  if (stage === 'egg' || !start($, { kind: 'flight', stage, text })) return false
+  earned = add(earned, { ...EMPTY, flights: 1 })
 
   return true
 }
@@ -274,19 +454,19 @@ const earn = ($: EngineInterface, amount: number) => {
   coinCount = amount
   coinSeed++
 
-  const day = now()
-  news = join(news, noted(day, { gold: amount }))
+  log({ gold: amount })
 
   const finds = treasuresOf(gold())
   if (finds > treasuresOf(before)) {
     $.ui.toast(`Something glints in the hoard: ${TREASURES[finds - 1]!.name}.`)
-    news = join(news, noted(day, {}, [`Found ${TREASURES[finds - 1]!.name}.`]))
+    log({}, [`Found ${TREASURES[finds - 1]!.name}.`])
   }
   const after = stageOf(gold())
   if (after === stageOf(before)) return
 
   $.ui.toast(ARRIVALS[after])
-  news = join(news, noted(day, {}, [ARRIVALS[after]]))
+  log({}, [ARRIVALS[after]])
+  play($, 'fanfare')
   roarFrom = time
   isTakeoffDue = true
 }
@@ -305,7 +485,7 @@ const entertain = ($: EngineInterface) => {
   if (age >= GUEST_TURNS && !guest.isDone) {
     guest.isDone = true
     const { told, gold: left } = GUESTS[guest.kind]
-    news = join(news, noted(now(), {}, [told]))
+    log({}, [told])
     if (guest.kind === 'knight') flareUntil = time + FLARE_SECONDS
     if (left > 0) earn($, left)
   }
@@ -316,7 +496,9 @@ const entertain = ($: EngineInterface) => {
 const watch = async ($: EngineInterface) => {
   epoch = (await $.clock.now()) - time * 1000
 
-  const home = (await $.env.get('USERPROFILE').catch(() => undefined)) ?? (await $.env.get('HOME').catch(() => undefined))
+  const profile = await $.env.get('USERPROFILE').catch(() => undefined)
+  isWindows = profile !== undefined
+  const home = profile ?? (await $.env.get('HOME').catch(() => undefined))
   const text = home === undefined ? undefined : await $.fs.read(`${home}/.claude/cache/harvest-timer.json`).catch(() => undefined)
   runaway = typeof text === 'string' ? runawayFrom(text, now()) : undefined
   if (!runaway) hasSaidRunaway = false
@@ -356,31 +538,104 @@ const dye = async ($: EngineInterface, word: string): Promise<string> => {
 
 const pet = async ($: EngineInterface) => {
   loveFrom = time
+  // A scratch under the chin, and the failures are forgiven.
+  fails = 0
   earned = add(earned, { ...EMPTY, pets: 1 })
-  await bank($)
+  log({ pets: 1 })
+  await bank($, den => cared(den, dayOf(now()), 'pet'))
   $.ui.invalidate('ui.render')
 }
 
 const feed = async ($: EngineInterface) => {
   flareUntil = time + FLARE_SECONDS * 1.5
   earned = add(earned, { ...EMPTY, treats: 1 })
-  await bank($)
+  log({ treats: 1 })
+  await bank($, den => cared(den, dayOf(now()), 'feed'))
   $.ui.invalidate('ui.render')
 }
 
-const fly = async ($: EngineInterface): Promise<string> => {
-  if (flight) return 'It is already in the air.'
+const NO_SKY = 'There is no sky here: it needs the fullscreen layout (/tui) and a taller window.'
+
+const fly = async ($: EngineInterface, text = ''): Promise<string> => {
+  if (show) return show.kind === 'flight' ? 'It is already in the air.' : 'Not while the sky is on fire.'
   if (stageOf(gold()) === 'egg') return `Eggs do not fly. It hatches at ${nextStageAt(gold())} gold.`
-  if (!takeOff($)) return 'There is no sky here: flying needs the fullscreen layout (/tui) and a taller window.'
+  if (!takeOff($, text)) return NO_SKY
   await bank($)
 
   return 'Off it goes.'
+}
+
+/** What a trick still needs, if anything. */
+const lacking = (at: number) => (stageOf(gold()) === 'egg' ? 'Eggs know no tricks.' : den.bond >= at ? undefined : `It does not trust you enough yet: that takes a bond of ${at}, and yours is ${den.bond}. Pet it, feed it, finish its quests.`)
+
+const trick = (): string => {
+  const lack = lacking(RINGS_AT)
+  if (lack) return lack
+  ringsFrom = time
+
+  return 'It blows three smoke rings, one through the other.'
+}
+
+const skywrite = async ($: EngineInterface, words: string): Promise<string> => {
+  const lack = lacking(WRITES_AT)
+  if (lack) return lack
+  const text = writable(words, sky?.columns ?? 120)
+  if (text === '') return 'Write what? Try /wyrm write ship it!'
+  const answer = await fly($, text)
+
+  return answer === 'Off it goes.' ? `It takes off to write ${text}.` : answer
+}
+
+const fireworks = ($: EngineInterface): string => lacking(FIREWORKS_AT) ?? (show ? 'Not while something is in the sky.' : start($, { kind: 'fireworks' }) ? 'Look up.' : NO_SKY)
+
+const buy = async ($: EngineInterface, words: string): Promise<string> => {
+  const ware = findWare(words)
+  if (!ware) return `Nothing here is called that. The shop has ${WARES.map(({ name }) => name).join(', ')}.`
+  if (owns(den, ware.id)) return `You have the ${ware.name} already.`
+  // Other sessions earn too; between banks, so that no share is in flight.
+  banking = banking.then(async () => {
+    saved = lairFrom(await $.store.get(STORE_KEY).catch(() => saved))
+  })
+  await banking
+  const short = ware.price - purseOf(den, gold())
+  if (short > 0) return `The ${ware.name} costs ${ware.price} gold: ${short} more to go.`
+
+  let isBought = false
+  await bank($, den => {
+    const next = bought(den, ware.id, gold())
+    isBought = next !== den
+
+    return next
+  })
+  $.ui.invalidate('ui.render')
+  if (!isBought) return `The ${ware.name} could not be bought: another session got to the gold or the ware first.`
+  loveFrom = time
+
+  return `The ${ware.name} is yours. ${ware.about}`
+}
+
+const wear = async ($: EngineInterface, words: string): Promise<string> => {
+  const isBare = /^(?:|none|nothing|off)$/.test(words)
+  const ware = isBare ? undefined : findWare(words)
+  if (!isBare && (ware?.kind !== 'hat' || !owns(den, ware.id))) return ware?.kind === 'hat' ? `You do not have the ${ware.name} yet: /wyrm buy ${ware.id}.` : 'It has no hat like that.'
+  await bank($, den => wearing(den, ware?.id as Hat | undefined))
+  $.ui.invalidate('ui.render')
+
+  return ware ? `It wears the ${ware.name}.` : 'Its head is bare.'
+}
+
+const mute = async ($: EngineInterface, isMuted: boolean): Promise<string> => {
+  await bank($, den => ({ ...den, isMuted }))
+  $.ui.invalidate('ui.render')
+
+  return isMuted ? 'It will be quiet.' : 'It may be heard again.'
 }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     // Before anything is noted, or it would be filed under 1970.
     epoch = (await $.clock.now().catch(() => 0)) - time * 1000
+    isHeard = e.isInteractive
     ticker?.cancel()
     ticker = $.clock.every(FRAME_MS, () => {
       time += FRAME_MS / 1000
@@ -389,27 +644,34 @@ export const register: Register = on => {
       const isRoaring = time - roarFrom < ROAR_SECONDS
       if (isTakeoffDue && !isRoaring) {
         isTakeoffDue = false
-        takeOff($)
+        takeOff($, message)
+        message = ''
       }
       if (!band && !pane) return
 
       const feels = mood()
       const isSpirited = feels === 'content' || feels === 'cross'
       if (isSpirited && time % IDLE_FLARE_SECONDS < FRAME_MS / 1000) flareUntil = Math.max(flareUntil, time + FLARE_SECONDS)
-      const goal = isRoaring ? 0 : time < flinchUntil ? -LEAN_STEPS : searches > 0 && !isWaiting ? LEAN_STEPS : feels === 'sulking' && time >= flareUntil ? 2 : 0
+      const job = isWaiting ? undefined : acting()
+      const isFlinching = time < flinchUntil
+      const isSulking = feels === 'sulking' && time >= flareUntil && !job
+      const goal = isRoaring ? 0 : isFlinching ? -LEAN_STEPS : job?.kind === 'sniff' ? LEAN_STEPS : job?.kind === 'forge' || isSulking ? 2 : 0
       lean += Math.sign(goal - lean)
-      const isBurning = isRoaring || (goal === 0 && !isWaiting && time < flareUntil)
+      const isBurning = isRoaring || (!isWaiting && !isFlinching && (job?.kind === 'forge' || job?.kind === 'run' || (goal === 0 && job?.kind !== 'web' && time < flareUntil)))
       fire += ((isBurning ? 1 : 0) - fire) * 0.35
       if (fire < 0.03) fire = 0
 
-      if (band) void blit($, band)
+      if (band) {
+        speak($, band)
+        void blit($, band)
+      }
       if (pane) void blit($, pane)
     })
 
     watcher?.cancel()
     watcher = $.clock.every(WATCH_MS, () => {
       void watch($).catch(() => {})
-      if (band && Math.random() * GUEST_ODDS < 1) welcome()
+      if (band && Math.random() * GUEST_ODDS < (owns(den, 'bell') ? 2 : 1)) welcome()
     })
     // None of these is worth holding up a session, or failing one, for.
     void watch($).catch(() => {})
@@ -423,6 +685,11 @@ export const register: Register = on => {
       // It still works for this session, only without its memory.
     }
     try {
+      den = denFrom(await $.store.get(DEN_KEY))
+    } catch {
+      // Bare for this session.
+    }
+    try {
       past = chronicleFrom(await $.store.get(CHRONICLE_KEY))
       const breeds = await $.store.get(BREEDS_KEY)
       const wanted = typeof breeds === 'object' && breeds !== null ? (breeds as Record<string, unknown>)[project ?? ''] : undefined
@@ -431,7 +698,7 @@ export const register: Register = on => {
       // Without its history or a chosen colour.
     }
     try {
-      await $.command.register({ name: 'wyrm', description: 'Visit the dragon: /wyrm opens its lair, or /wyrm pet, feed, fly, whistle, or a colour' })
+      await $.command.register({ name: 'wyrm', description: 'Visit the dragon: /wyrm opens its lair, or /wyrm shop, quests, medals, pet, feed, fly, trick, write, wear, whistle, mute, or a colour' })
     } catch {
       // Without its command.
     }
@@ -440,7 +707,15 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'wyrm' }, async ($, e) => {
-    const word = e.args.trim().toLowerCase()
+    const [word = '', ...others] = e.args.trim().toLowerCase().split(/\s+/)
+    const rest = others.join(' ')
+    const visit = async (to: Page, isFull = false) => {
+      page = to
+      await $.ui.open(isFull ? { id: PANE, title: "The wyrm's lair", placement: 'full', closeOnEscape: true } : { id: PANE, title: "The wyrm's lair", rows: 30, columns: 60 })
+      $.ui.invalidate('ui.render')
+
+      return { text: 'The lair is open.' }
+    }
     if (isBreed(word) || word === 'own') return { text: await dye($, word) }
 
     switch (word) {
@@ -456,22 +731,37 @@ export const register: Register = on => {
         return { text: `Gone in one bite. Fed ${saved.treats} times.` }
       case 'whistle':
         return { text: welcome() ? 'Someone is coming.' : 'Nobody comes.' }
+      case 'trick':
+        return { text: trick() }
+      case 'write':
+        return { text: await skywrite($, rest) }
+      case 'fireworks':
+        return { text: fireworks($) }
+      case 'buy':
+        return { text: await buy($, rest) }
+      case 'wear':
+        return { text: await wear($, rest) }
+      case 'mute':
+      case 'unmute':
+        return { text: await mute($, word === 'mute') }
+      case 'shop':
+      case 'quests':
+      case 'medals':
+        return visit(word)
       case 'full':
-        await $.ui.open({ id: PANE, title: "The wyrm's lair", placement: 'full', closeOnEscape: true })
-
-        return { text: 'The lair is open.' }
+        return visit('lair', true)
       case '':
-        await $.ui.open({ id: PANE, title: "The wyrm's lair", rows: 26, columns: 54 })
-
-        return { text: 'The lair is open.' }
+        return visit('lair')
       default:
-        return { text: `Try /wyrm, or /wyrm with full, pet, feed, fly, whistle, own, ${BREED_NAMES.join(', ')}.` }
+        return { text: `Try /wyrm, or /wyrm with full, shop, quests, medals, pet, feed, fly, trick, write <words>, fireworks, buy <thing>, wear <hat>, whistle, mute, unmute, own, ${BREED_NAMES.join(', ')}.` }
     }
   })
 
   on('turn.start', async ($, e, next) => {
-    if (e.agentId !== undefined) agents.add(e.agentId)
-    else {
+    if (e.agentId !== undefined) {
+      agents.add(e.agentId)
+      if (agents.size >= MAX_WHELPS && !('brood' in den.medals)) feats.add('swarm')
+    } else {
       // One that ended unheard would leave its little one behind.
       const running = await $.agent.list().catch(() => undefined)
       if (running) for (const id of agents) if (!running.some(agent => agent.id === id && LIVE.has(agent.status))) agents.delete(id)
@@ -481,9 +771,9 @@ export const register: Register = on => {
   })
 
   on('tool.call', async ($, e, next) => {
-    const isSniffing = isSearch(e.tool)
-    if (isSniffing) searches++
-    else flareUntil = time + FLARE_SECONDS
+    const task: Task = { ...jobOf(e.tool, e as unknown as Record<string, unknown>), from: time }
+    jobs.add(task)
+    if (task.kind === 'use' || task.kind === 'call') flareUntil = time + FLARE_SECONDS
 
     try {
       const ran = await next(e)
@@ -497,20 +787,49 @@ export const register: Register = on => {
         flinchUntil = time + FLINCH_SECONDS
         flareUntil = 0
         fails++
-        news = join(news, noted(now(), { fails: 1 }))
+        passedFrom = -Infinity
+        log({ fails: 1 })
+        const isTest = task.says === 'running tests'
+        if (isTest) lostRuns++
+        say(isTest ? 'the tests failed' : 'that stung')
       } else {
         fails = 0
-        if (outcome !== 'plain') news = join(news, noted(now(), outcome === 'pass' ? { passes: 1 } : { commits: 1 }))
+        const isSent = command !== undefined && isAnswered && hasPushed(command, ran.text ?? '')
+        const worth = owns(den, 'scales') ? 2 : 1
+        const paid = { pass: TEST_GOLD * worth, commit: COMMIT_GOLD * worth, plain: 1 }[outcome] + (isSent ? PUSH_GOLD : 0)
+        const by = { forge: 'edits', sniff: 'searches', run: 'runs', web: 'webs' } as const
+        const deed = task.kind === 'use' || task.kind === 'call' ? undefined : by[task.kind]
+        log({ ...(deed && { [deed]: 1 }), ...(outcome === 'pass' && { passes: 1 }), ...(outcome === 'commit' && { commits: 1 }), ...(isSent && { pushes: 1 }) })
+
         if (outcome === 'pass') {
+          const isComeback = lostRuns >= 3
+          lostRuns = 0
           roarFrom = time
+          passedFrom = time
           isTakeoffDue = true
+          if (den.bond >= WRITES_AT) message = isComeback ? 'back from the ashes' : 'all green!'
+          if (isComeback && !('phoenix' in den.medals)) feats.add('comeback')
+          if (time - soundedAt > ROAR_EVERY_SECONDS) {
+            soundedAt = time
+            play($, 'roar')
+          }
+          say(`tests pass ✓ +${paid}`)
         }
-        earn($, { pass: TEST_GOLD, commit: COMMIT_GOLD, plain: 1 }[outcome])
+        if (outcome === 'commit') {
+          if (new Date(now()).getHours() < 5 && !('owl' in den.medals)) feats.add('owl')
+          say(`committed ✓ +${paid}`)
+        }
+        if (isSent) {
+          cometFrom = time
+          say(`pushed ↑ +${paid}`)
+        }
+        earn($, paid)
       }
 
       return ran
     } finally {
-      if (isSniffing) searches--
+      jobs.delete(task)
+      last = { job: task, until: time + LINGER_SECONDS }
     }
   })
 
@@ -523,10 +842,7 @@ export const register: Register = on => {
 
     if (!e.isAborted && e.durationMs >= LONG_TURN_MS) {
       $.ui.toast(`The wyrm settles: done in ${Math.round(e.durationMs / 1000)}s`)
-      // $.audio plays nothing on a Windows terminal, so Windows plays it.
-      void $.process
-        .run(['powershell', '-NoProfile', '-Command', "(New-Object Media.SoundPlayer 'C:\\Windows\\Media\\chimes.wav').PlaySync()"])
-        .catch(() => {})
+      play($, 'chime')
     }
     await bank($)
     if (pane) $.ui.invalidate('ui.render')
@@ -576,10 +892,12 @@ export const register: Register = on => {
 
     const columns = Math.min(size.most, Math.floor(e.props.bodyColumns))
     band = { requestId: e.requestId, key: BAND_KEY, columns, rows: size.rows, refusals: 0 }
+    shownCaption = caption()
     const { Box, Raster } = $.ui.resolve(e)
 
     return (
-      <Box flexDirection="column" marginTop={GAP}>
+      <Box flexDirection="column">
+        <Raster key={CAPTION_KEY} columns={columns} rows={GAP} cells={captionCells(shownCaption, columns, CAPTION_COLOR)} />
         <Raster key={BAND_KEY} columns={columns} rows={size.rows} cells={cells(band)} />
       </Box>
     )
@@ -589,15 +907,15 @@ export const register: Register = on => {
     if (e.surface !== 'terminal') return next(e)
 
     sky = { columns: e.props.columns, rows: e.props.rows }
-    if (!flight) return next(e)
+    if (!show) return next(e)
 
     // A window resized mid-flight: the rest of the way is as wide as the window is now.
-    flight.columns = Math.min(512, sky.columns)
+    show.columns = Math.min(512, sky.columns)
     const { Box, Raster } = $.ui.resolve(e)
 
     return (
       <Box position="absolute" top={2} left={0}>
-        <Raster key={SKY_KEY} columns={flight.columns} rows={skyRows(flight.stage)} cells={skyCells(flight)} />
+        <Raster key={SKY_KEY} columns={show.columns} rows={showRows(show)} cells={showCells(show)} />
       </Box>
     )
   })
@@ -606,14 +924,108 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const all = add(saved, earned)
     const stage = stageOf(all.gold)
+    const purse = purseOf(den, all.gold)
+    const history = story()
+    const today = tallyOn(history, now())
+    const redraw = () => $.ui.invalidate('ui.render')
+    /** Runs an errand and says how it went. */
+    const tell = async (errand: Promise<string>) => $.ui.toast(await errand)
+
+    const tabs = (
+      <Box gap={1}>
+        {([['lair', 'Lair', 'l'], ['shop', 'Shop', 's'], ['quests', 'Quests', 'q'], ['medals', 'Medals', 'm']] as const).map(([to, label, hotkey]) => (
+          <Button
+            key={`page-${to}`}
+            label={label}
+            hotkey={hotkey}
+            variant={page === to ? 'primary' : 'secondary'}
+            onPress={() => {
+              page = to
+              redraw()
+            }}
+          />
+        ))}
+      </Box>
+    )
+
+    if (page !== 'lair') pane = undefined
+    if (page === 'shop') {
+      const shelf = (kind: 'hat' | 'decor' | 'charm', title: string) => (
+        <Box key={`shelf-${kind}`} flexDirection="column">
+          <Text bold>{title}</Text>
+          {WARES.filter(ware => ware.kind === kind).map(ware => {
+            const isWorn = den.hat === ware.id
+            const label = !owns(den, ware.id) ? `Buy, ${ware.price}` : kind !== 'hat' ? 'Yours' : isWorn ? 'Take off' : 'Wear'
+
+            return (
+              <Box key={`row-${ware.id}`} gap={1}>
+                <Button
+                  key={`ware-${ware.id}`}
+                  label={label}
+                  dimColor={!owns(den, ware.id) && purse < ware.price}
+                  onPress={() => tell(!owns(den, ware.id) ? buy($, ware.id) : kind !== 'hat' ? Promise.resolve(ware.about) : wear($, isWorn ? 'none' : ware.id))}
+                />
+                <Text>{ware.name}</Text>
+                <Text dimColor>{ware.about}</Text>
+              </Box>
+            )
+          })}
+        </Box>
+      )
+
+      return (
+        <Box flexDirection="column" gap={1}>
+          {tabs}
+          <Text>{`${purse} gold to spend. Spending never makes it smaller.`}</Text>
+          {shelf('hat', 'Hats')}
+          {shelf('decor', 'For the cave')}
+          {shelf('charm', 'Charms')}
+        </Box>
+      )
+    }
+
+    if (page === 'quests') {
+      const streak = streakOf(history, now())
+      const day = dayOf(now())
+      const done = den.day === day ? den.done : []
+
+      return (
+        <Box flexDirection="column" gap={1}>
+          {tabs}
+          <Box flexDirection="column">
+            <Text bold>Today</Text>
+            {questsOn(day).map(quest => (
+              <Text key={quest.id} dimColor={done.includes(quest.id)}>{`${done.includes(quest.id) ? '✓' : '·'} ${quest.says}  ${Math.min(today[quest.deed], quest.goal)}/${quest.goal}  +${quest.gold} gold`}</Text>
+            ))}
+          </Box>
+          <Text dimColor>{`${count(den.quests, 'quest')} done, ${count(streak, 'day')} in a row. New ones at midnight; a finished one is paid when Claude's turn ends.`}</Text>
+        </Box>
+      )
+    }
+
+    if (page === 'medals') {
+      return (
+        <Box flexDirection="column" gap={1}>
+          {tabs}
+          <Text>{`${Object.keys(den.medals).length} of ${MEDALS.length} medals`}</Text>
+          <Box flexDirection="column">
+            {MEDALS.map(({ id, name, how, gold: paid }) => {
+              const won = den.medals[id]
+
+              return <Text key={id} dimColor={won === undefined}>{`${won === undefined ? '·' : '✓'} ${name}: ${how}${won === undefined ? `, +${paid} gold` : `, ${dayOf(won)}`}`}</Text>
+            })}
+          </Box>
+        </Box>
+      )
+    }
+
     const goal = nextStageAt(all.gold)
+    const nextBond = nextBondAt(den.bond)
     const found = TREASURES.slice(0, treasuresOf(all.gold))
-    const story = join(past, news)
-    const today = tallyOn(story, now())
-    const isTerminal = e.surface === 'terminal'
+    const outside = weather()
 
     let picture
-    if (isTerminal) {
+    if (e.surface === 'terminal') {
       // The picture takes what the words leave, and the pane scrolls when that is too little.
       const columns = Math.min(140, Math.floor(e.props.bodyColumns / 2) * 2)
       const rows = Math.min(30, Math.max(12, e.props.scroll.bodyRows - LAIR_TEXT_ROWS), Math.floor(columns / 3))
@@ -621,18 +1033,23 @@ export const register: Register = on => {
       pane = columns >= 40 ? { requestId: PANE, key: LAIR_KEY, columns, rows, refusals: 0 } : undefined
       const { Raster } = $.ui.resolve(e)
       picture = pane && <Raster key={LAIR_KEY} columns={columns} rows={rows} cells={cells(pane)} />
+    } else {
+      const { Svg } = $.ui.resolve(e)
+      picture = <Svg source={svgOf(lairPicture(96, 42))} alt={`${dragonOf(project).name} in its cave`} />
     }
 
     return (
       <Box flexDirection="column" gap={1}>
         {picture}
+        {tabs}
         <Box flexDirection="column">
           <Text bold>{`${dragonOf(project).name}, ${NAMES[stage].toLowerCase()}`}</Text>
           <Text>{`${all.gold} gold${goal === undefined ? '' : `, ${goal - all.gold} more to ${NEXT[stage]}`}`}</Text>
-          <Text dimColor>{`It is ${MOODS[mood()]}.`}</Text>
+          <Text dimColor>{`${purse} of it to spend. It is ${bondOf(den.bond).name}: bond ${den.bond}${nextBond === undefined ? '' : ` of ${nextBond}`}.`}</Text>
+          <Text dimColor>{`It is ${MOODS[mood()]}.${outside === 'clear' ? '' : ` ${OUTSIDE[outside]}`}`}</Text>
           <Text dimColor>{`Petted ${all.pets}, fed ${all.treats}, flown ${all.flights}`}</Text>
         </Box>
-        <Box gap={1}>
+        <Box gap={1} flexWrap="wrap">
           <Button key="pet" label="Pet" hotkey="p" onPress={() => pet($)} />
           <Button key="feed" label="Feed" hotkey="f" onPress={() => feed($)} />
           {stage !== 'egg' && (
@@ -641,11 +1058,13 @@ export const register: Register = on => {
               label="Fly"
               hotkey="y"
               onPress={async () => {
-                const said = await fly($)
-                if (!flight) $.ui.toast(said)
+                const answer = await fly($)
+                if (!show) $.ui.toast(answer)
               }}
             />
           )}
+          {stage !== 'egg' && den.bond >= RINGS_AT && <Button key="trick" label="Trick" hotkey="t" onPress={() => void trick()} />}
+          <Button key="mute" label={den.isMuted ? 'Unmute' : 'Mute'} hotkey="u" onPress={() => tell(mute($, !den.isMuted))} />
           {found.map((treasure, i) => (
             <Button
               key={`treasure-${i}`}
@@ -653,16 +1072,16 @@ export const register: Register = on => {
               hotkey={String(i + 1)}
               onPress={() => {
                 held = held === i ? undefined : i
-                $.ui.invalidate('ui.render')
+                redraw()
               }}
             />
           ))}
         </Box>
         {held !== undefined && found[held] && <Text italic>{found[held]!.lore}</Text>}
         <Box flexDirection="column">
-          <Text>{`${barsOf(story, now(), CHART_DAYS)}  gold a day, ${CHART_DAYS} days`}</Text>
+          <Text>{`${barsOf(history, now(), CHART_DAYS)}  gold a day, ${CHART_DAYS} days`}</Text>
           <Text dimColor>{`Today: ${today.gold} gold, ${count(today.commits, 'commit')}, ${count(today.passes, 'passing test run')}, ${count(today.fails, 'failure')}`}</Text>
-          {story.entries
+          {history.entries
             .slice(-SHOWN_ENTRIES)
             .reverse()
             .map((entry, i) => (

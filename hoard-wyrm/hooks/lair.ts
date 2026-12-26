@@ -1,6 +1,7 @@
 // What the dragon remembers and how it reads what Claude did. Pure.
 
 import { type Breed, BREED_NAMES, type Face, type Guest, type Stage } from './art'
+import type { Weather } from './scene'
 
 /** Kept across sessions, under one key of `$.store`. */
 export type Lair = { gold: number; pets: number; treats: number; flights: number }
@@ -41,14 +42,17 @@ export const add = (a: Lair, b: Lair): Lair => ({
   flights: a.flights + b.flights,
 })
 
+const DEEDS = ['gold', 'commits', 'passes', 'fails', 'edits', 'searches', 'runs', 'webs', 'pushes', 'pets', 'treats'] as const
 /** What one day brought. */
-export type Tally = { gold: number; commits: number; passes: number; fails: number }
+export type Tally = Record<(typeof DEEDS)[number], number>
 export type Entry = { at: number; text: string }
 /** The history the lair shows, under its own key of `$.store`. */
 export type Chronicle = { days: Record<string, Tally>; entries: Entry[] }
 
 export const BLANK: Chronicle = { days: {}, entries: [] }
-const NO_TALLY: Tally = { gold: 0, commits: 0, passes: 0, fails: 0 }
+const tallyFrom = (count: (deed: keyof Tally) => number) => Object.fromEntries(DEEDS.map(deed => [deed, count(deed)])) as Tally
+export const NO_TALLY: Tally = tallyFrom(() => 0)
+export const sum = (a: Tally, b: Partial<Tally>): Tally => tallyFrom(deed => a[deed] + (b[deed] ?? 0))
 const KEPT_DAYS = 60
 const KEPT_ENTRIES = 40
 
@@ -66,7 +70,7 @@ export function chronicleFrom(stored: unknown): Chronicle {
   const from = isRecord(stored) ? stored : {}
   const days: Record<string, Tally> = {}
   for (const [day, tally] of Object.entries(isRecord(from.days) ? from.days : {})) {
-    if (/^\d{4}-\d\d-\d\d$/.test(day) && isRecord(tally)) days[day] = { gold: counted(tally.gold), commits: counted(tally.commits), passes: counted(tally.passes), fails: counted(tally.fails) }
+    if (/^\d{4}-\d\d-\d\d$/.test(day) && isRecord(tally)) days[day] = tallyFrom(deed => counted(tally[deed]))
   }
   const entries = (Array.isArray(from.entries) ? from.entries : []).filter(
     (entry): entry is Entry => isRecord(entry) && typeof entry.at === 'number' && Number.isFinite(entry.at) && typeof entry.text === 'string',
@@ -79,8 +83,7 @@ export function chronicleFrom(stored: unknown): Chronicle {
 export function join(a: Chronicle, b: Chronicle): Chronicle {
   const days = { ...a.days }
   for (const [day, tally] of Object.entries(b.days)) {
-    const held = days[day] ?? NO_TALLY
-    days[day] = { gold: held.gold + tally.gold, commits: held.commits + tally.commits, passes: held.passes + tally.passes, fails: held.fails + tally.fails }
+    days[day] = sum(days[day] ?? NO_TALLY, tally)
   }
 
   return {
@@ -93,7 +96,19 @@ export const noted = (at: number, tally: Partial<Tally>, texts: readonly string[
   days: { [dayOf(at)]: { ...NO_TALLY, ...tally } },
   entries: texts.map(text => ({ at, text })),
 })
-export const tallyOn = ({ days }: Chronicle, at: number): Tally => days[dayOf(at)] ?? NO_TALLY
+export const tallyOf = ({ days }: Chronicle, day: string): Tally => days[day] ?? NO_TALLY
+export const tallyOn = (chronicle: Chronicle, at: number): Tally => tallyOf(chronicle, dayOf(at))
+
+/** Days in a row that brought gold, up to `at`; a day not worked yet does not end it. */
+export function streakOf(chronicle: Chronicle, at: number): number {
+  const today = new Date(at)
+  const isGolden = (back: number) => tallyOn(chronicle, new Date(today.getFullYear(), today.getMonth(), today.getDate() - back, 12).getTime()).gold > 0
+  let back = isGolden(0) ? 0 : 1
+  const from = back
+  while (isGolden(back)) back++
+
+  return back - from
+}
 
 const BARS = '▁▂▃▄▅▆▇█'
 /** Gold earned on each of the last `count` days, as bars; a day without any is a dot. */
@@ -111,7 +126,7 @@ export function barsOf(chronicle: Chronicle, now: number, count: number): string
 }
 
 const NAMES = ['Ashgar', 'Brimtail', 'Cindral', 'Dravik', 'Emberlyn', 'Fafnyr', 'Glimmer', 'Hearthor', 'Ignara', 'Kaldrix', 'Morwyrm', 'Nyxara', 'Obrin', 'Pyrrha', 'Quillon', 'Rukhar', 'Skarn', 'Tindra', 'Umbrix', 'Vesper']
-const hash = (text: string) => [...text].reduce((sum, letter) => Math.imul(sum ^ letter.charCodeAt(0), 16777619) >>> 0, 2166136261)
+export const hash = (text: string) => [...text].reduce((sum, letter) => Math.imul(sum ^ letter.charCodeAt(0), 16777619) >>> 0, 2166136261)
 
 /** One name for a folder however Windows or a shell spells it. */
 export const projectOf = (root: string) => root.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
@@ -232,3 +247,78 @@ export function outcomeOf(command: string, output: string): Outcome {
 
   return PASSES.test(output) ? 'pass' : other
 }
+
+/** A push that sent something; what git says of it may be cut off by a pipe. */
+const PUSH = /(?:^|[;&|(\n])\s*git (?:-\S+ (?:(?:"[^"]*"|'[^']*'|[^\s-]\S*) )?)*push\b/
+export const isPush = (command: string) => PUSH.test(command.trim()) && !/\bpush\b[^;&|\n]*\s(?:--dry-run|-n)\b/.test(command)
+export const hasPushed = (command: string, output: string) => isPush(command) && !/Everything up-to-date|\[rejected\]|^error:|^fatal:/m.test(output)
+
+/** How the dragon helps: nose down, a raven sent, fire on an anvil, fire at large, a call, or a puff. */
+export type JobKind = 'sniff' | 'web' | 'forge' | 'run' | 'call' | 'use'
+export type Job = { kind: JobKind; says: string }
+
+const fileOf = (path: unknown) => (typeof path === 'string' ? (path.split(/[\\/]/).filter(Boolean).at(-1) ?? '') : '')
+const PROGRAM = /^[\w.+-]{1,24}$/
+const NO_PROGRAM = /^(?:cd|export|source|set|\.\s|#|\w+=)/
+/**
+ * The program a command line comes down to, past the folder it moves to and what it sets; never its arguments.
+ * This is no shell, so whatever it cannot surely split is only `a command`: a guess could show a secret.
+ */
+export function programOf(command: string): string {
+  const line = command.trim()
+  const first = line.split(/[\s;&|]/)[0] ?? ''
+  if (/^[\w./+-]+$/.test(first) && !NO_PROGRAM.test(line)) return PROGRAM.test(fileOf(first)) ? fileOf(first) : 'a command'
+  if (/[`\\(]|<</.test(line)) return 'a command'
+
+  const bare = line.replace(/"[^"]*"|'[^']*'/g, '""')
+  if (/["']/.test(bare.replaceAll('""', ''))) return 'a command'
+  const step = bare
+    .split(/&&|\|\||[;\n|&]/)
+    .map(part => part.trim().replace(/^(?:\w+=\S*\s+)+/, ''))
+    .find(part => part !== '' && !NO_PROGRAM.test(part))
+  const word = fileOf(step?.split(/\s/)[0])
+
+  return PROGRAM.test(word) ? word : 'a command'
+}
+
+export function jobOf(tool: string, input: Readonly<Record<string, unknown>>): Job {
+  const on = (verb: string, path: unknown, otherwise: string) => (fileOf(path) ? `${verb} ${fileOf(path)}` : otherwise)
+
+  switch (tool) {
+    case 'Edit':
+    case 'Write':
+      return { kind: 'forge', says: on('forging', input.file_path, 'forging') }
+    case 'NotebookEdit':
+      return { kind: 'forge', says: on('forging', input.notebook_path, 'forging') }
+    case 'Read':
+      return { kind: 'sniff', says: on('reading', input.file_path, 'reading') }
+    case 'WebSearch':
+    case 'WebFetch':
+      return { kind: 'web', says: 'a raven is out on the web' }
+    case 'Agent':
+    case 'Task':
+      return { kind: 'call', says: 'calling a little one' }
+    case 'Bash':
+    case 'PowerShell': {
+      const command = typeof input.command === 'string' ? input.command.trim() : ''
+      const says = TEST_RUN.test(command) ? 'running tests' : isPush(command) ? 'pushing' : COMMIT.test(command) ? 'committing' : `running ${programOf(command)}`
+
+      return { kind: 'run', says }
+    }
+  }
+  if (isSearch(tool)) return { kind: 'sniff', says: tool.startsWith('mcp__') ? 'asking around' : 'on the scent' }
+
+  return { kind: 'use', says: 'hard at work' }
+}
+
+/** What it is doing and for how long, once that is worth saying. */
+export function captionOf(says: string, seconds: number, others = 0): string {
+  const whole = Math.floor(seconds)
+  const long = whole < 3 ? '' : whole < 60 ? ` · ${whole}s` : ` · ${Math.floor(whole / 60)}m${String(whole % 60).padStart(2, '0')}s`
+
+  return `${says}${others > 0 ? ` +${others}` : ''}${long}`
+}
+
+/** Failures bring rain and then a storm, a full context fog, and passing tests a rainbow. */
+export const weatherOf = ({ fails, context, hasJustPassed, breed }: { fails: number; context: number; hasJustPassed: boolean; breed: Breed }): Weather =>
+  fails >= SULKS_AFTER ? 'storm' : fails > 0 ? 'rain' : hasJustPassed ? 'rainbow' : context >= DROWSY_AT ? 'fog' : breed === 'frost' ? 'snow' : 'clear'

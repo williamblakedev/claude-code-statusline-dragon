@@ -2,6 +2,9 @@
 // Pure: a pose in, a picture out. Shapes are placed in a 72 x 25 space and scaled to fit its
 // height; a wider picture spreads the hoard and the fire, never the dragon.
 
+import { ANVIL_X, type Breath, type Hat, paintAnvil, paintBreath, paintComet, paintHat, paintRaven, paintRings, paintWriting, WRITING_SECONDS } from './fx'
+import { ART_HEIGHT, blank, clamp, CLEAR, cover, dot, FLAME, GOLD, noise, pick, type Picture, type Point, type Ramp, stamp } from './pixels'
+
 export type Stage = 'egg' | 'whelp' | 'wyrm' | 'elder' | 'ancient'
 
 export const BREED_NAMES = ['red', 'emerald', 'sapphire', 'amethyst', 'obsidian', 'frost'] as const
@@ -37,79 +40,106 @@ export type Pose = {
   guest?: { kind: Guest; age: number }
   /** Off flying: only the hoard and the little ones are drawn. */
   isAway?: boolean
+  /** 0 to 1: how long it has been breathing at one job. */
+  heat?: number
+  hat?: Hat
+  /** An anvil stands before it, and takes the fire. */
+  isForging?: boolean
+  /** Seconds since a raven was sent, a fireball hurled or smoke rings begun; absent, none. */
+  raven?: number
+  comet?: number
+  rings?: number
 }
 
 export const LEAN_STEPS = 3
 export const MAX_WHELPS = 3
 
-export type Picture = { width: number; height: number; pixels: Int32Array }
-
 const ART_WIDTH = 72
 /** Air above the body, for the wings to rise into. */
 const HEADROOM = 3
-const ART_HEIGHT = 22 + HEADROOM
-const CLEAR = -1
 /** Samples per pixel along each axis. */
 const SAMPLES = 2
 
-type Point = readonly [x: number, y: number]
 type Knot = readonly [x: number, y: number, radius: number]
-export type Ramp = readonly number[]
 
 // Dark to light.
 const BELLY: Ramp = [0x8a5a24, 0xb98236, 0xe0ab52, 0xf7cf7c]
 const BONE: Ramp = [0x9c8455, 0xd6bf87, 0xfff0c4]
-export const GOLD: Ramp = [0x6e4510, 0xa66f18, 0xd89a28, 0xf2b93b, 0xffdc74, 0xfff6cf]
 const GEMS: Ramp = [0x3fc6a0, 0x5aa5ee, 0xd863b4]
-export const FLAME: Ramp = [0x8f1d12, 0xd9401a, 0xff7a1f, 0xffb52e, 0xffe27a, 0xfffbe0]
-/** Each breed's hide, near wing, far side and outline. */
-const BREEDS: Record<Breed, { HIDE: Ramp; WING: Ramp; FAR: Ramp; OUTLINE: number }> = {
+/** Each breed's hide, near wing, far side and outline; its horns and spines; and what it breathes. */
+type Look = {
+  HIDE: Ramp
+  WING: Ramp
+  FAR: Ramp
+  OUTLINE: number
+  HORN: Ramp
+  /** How long its horns are, and how far they rise at the tip. */
+  horn: readonly [length: number, rise: number]
+  /** The color of its spines, how tall they stand and how wide. */
+  spine: readonly [color: number, tall: number, wide: number]
+  breath: Breath
+}
+const BREEDS: Record<Breed, Look> = {
   red: {
     HIDE: [0x4a120f, 0x7a1f17, 0xa83222, 0xd04a2e, 0xee6f42, 0xffa062],
     WING: [0x4c1712, 0x6e2418, 0x96361f, 0xbd5229],
     FAR: [0x2c0d0c, 0x401410, 0x571c15, 0x6b2519],
     OUTLINE: 0x250807,
+    HORN: BONE,
+    horn: [1, 0],
+    spine: [BONE[1]!, 1, 1],
+    breath: { kind: 'flame', ramp: FLAME },
   },
   emerald: {
     HIDE: [0x0b3320, 0x14532f, 0x1f7a42, 0x2fa35a, 0x5cc97c, 0x9cecab],
     WING: [0x0e3a26, 0x17553a, 0x227a4c, 0x36a064],
     FAR: [0x08251a, 0x0e3424, 0x144530, 0x1b573b],
     OUTLINE: 0x06180f,
+    HORN: [0x4e4a1c, 0x8a8434, 0xcfc76a],
+    horn: [0.75, -1.6],
+    spine: [0x9cecab, 0.8, 1.7],
+    breath: { kind: 'venom', ramp: [0x1e4d12, 0x3a7d17, 0x6bb31f, 0xa3dd3a, 0xd6f77a, 0xf8ffd8] },
   },
   sapphire: {
     HIDE: [0x10224f, 0x183a80, 0x2356b0, 0x3a78d6, 0x69a2f0, 0xa9cfff],
     WING: [0x13234a, 0x1c3870, 0x27529c, 0x3a72c4],
     FAR: [0x0b1733, 0x112148, 0x182d5e, 0x203b76],
     OUTLINE: 0x070f24,
+    HORN: [0x27529c, 0x69a2f0, 0xd6eaff],
+    horn: [1.15, 0.6],
+    spine: [0x3a72c4, 1.9, 1.5],
+    breath: { kind: 'lightning', ramp: [0x173a8a, 0x2f62d0, 0x4f95ff, 0x8fc6ff, 0xd0ebff, 0xffffff] },
   },
   amethyst: {
     HIDE: [0x351250, 0x55207c, 0x7833a6, 0x9c4fcc, 0xc07de8, 0xe2b5ff],
     WING: [0x34144c, 0x4e2070, 0x6e3196, 0x9148bc],
     FAR: [0x200c30, 0x2f1346, 0x401b5c, 0x522574],
     OUTLINE: 0x180824,
+    HORN: [0x6e5a9c, 0xb7a2e0, 0xf3e8ff],
+    horn: [1.1, 2.6],
+    spine: [0xe2b5ff, 1.2, 0.8],
+    breath: { kind: 'arcane', ramp: [0x4a1470, 0x7a28b0, 0xb04ae6, 0xe07cf5, 0xf8b8ff, 0xffffff] },
   },
   obsidian: {
     HIDE: [0x1f1f28, 0x30303c, 0x464656, 0x606073, 0x85859a, 0xb8b8ca],
     WING: [0x3a0d12, 0x571419, 0x7a1e22, 0xa02c2c],
     FAR: [0x17171e, 0x20202a, 0x2b2b37, 0x373745],
     OUTLINE: 0x0c0c12,
+    HORN: [0x5a1518, 0xa02c2c, 0xff7a3c],
+    horn: [1.3, 1.4],
+    spine: [0xe0522e, 1.4, 0.8],
+    breath: { kind: 'flame', ramp: [0x2a1a6e, 0x3d35b8, 0x4f6cf0, 0x6fb0ff, 0xb5e2ff, 0xffffff] },
   },
   frost: {
     HIDE: [0x3c5666, 0x5b7f92, 0x7fa8ba, 0xa6cbd9, 0xcbe6ef, 0xf0fbff],
     WING: [0x3a5a78, 0x4f7a9c, 0x6d9cbf, 0x93bfdc],
     FAR: [0x24384a, 0x304a60, 0x3e5e78, 0x4d7290],
     OUTLINE: 0x182630,
+    HORN: [0x6d9cbf, 0xb5dcf2, 0xffffff],
+    horn: [0.9, 0.4],
+    spine: [0xf0fbff, 1.6, 0.7],
+    breath: { kind: 'shards', ramp: [0x4d86b8, 0x78b4dc, 0xa4d6f2, 0xcdeefc, 0xeafaff, 0xffffff] },
   },
-}
-
-export const clamp = (n: number, low: number, high: number) => Math.min(high, Math.max(low, n))
-export const pick = (ramp: Ramp, light: number) => ramp[clamp(Math.floor(light * ramp.length), 0, ramp.length - 1)] ?? 0
-
-/** A steady pseudo-random number from 0 to 1 for a pair of integers. */
-export const noise = (a: number, b: number) => {
-  const n = Math.sin(a * 127.1 + b * 311.7) * 43758.5453
-
-  return n - Math.floor(n)
 }
 
 // The body repeats every LOOP_FRAMES frames, so each is drawn once and kept; drawing one is the costly part.
@@ -142,7 +172,7 @@ const headOf = (time: number, fire: number, lean: number): Point => {
 const gapeOf = (fire: number) => 0.3 + fire * 3
 
 export function paint(width: number, pose: Pose, height = heightOf(width)): Picture {
-  const { time, fire, hoard, stage = 'wyrm', lean = 0, roar, love, coins, treasures = 0, whelps = 0, isAway = false, breed = 'red', face = 'awake', isAlert = false, guest } = pose
+  const { time, fire, hoard, stage = 'wyrm', lean = 0, roar, love, coins, treasures = 0, whelps = 0, isAway = false, breed = 'red', face = 'awake', isAlert = false, guest, heat, hat, isForging = false, raven, comet, rings } = pose
   const scale = scaleOf(height)
   const extra = extraOf(width, height)
   const place = placeOf(stage, extra)
@@ -155,16 +185,32 @@ export function paint(width: number, pose: Pose, height = heightOf(width)): Pict
     return put(place, [headX + x, headY + y])
   }
 
-  if (stage === 'egg') paintEgg(picture, scale, 23 + shiftOf(extra), time, lean !== 0 || love !== undefined || isAlert, breed)
+  const breath = BREEDS[breed].breath
+  const shift = shiftOf(extra)
+
+  if (stage === 'egg') {
+    paintEgg(picture, scale, 23 + shift, time, lean !== 0 || love !== undefined || isAlert, breed)
+    if (hat) paintHat(picture, hat, Math.round((23 + shift) * scale) + 2, Math.round((8 + HEADROOM) * scale) + 1)
+  }
   paintTreasures(picture, scale, hoard, treasures)
   paintWhelps(picture, time, whelps)
   paintHoard(picture, scale, time, hoard)
-  if (guest) paintGuest(picture, scale, guest)
+  if (isForging && hasBody) paintAnvil(picture, scale, shift, time, fire > 0.4, breath.ramp)
+  // Its anvil stands where a guest on foot would.
+  if (guest && !(isForging && guest.kind !== 'bat')) paintGuest(picture, scale, guest)
   if (coins) paintCoins(picture, scale, hoard, coins)
   if (hasBody) {
-    if (fire > 0.05) paintFire(picture, scale, time, fire, at(5.6, 1.4 + gapeOf(step) * 0.35), place.size)
+    // Where the body has its eye: it moves by the frame, not by the moment.
+    const [eyeX, eyeY] = eyeOf(place, scale, headOf(framed(time), step, lean))
+    const worn = hat ?? (stage === 'ancient' ? 'crown' : undefined)
+    if (worn) paintHat(picture, worn, eyeX, eyeY)
+
+    if (fire > 0.05) paintBreath(picture, scale, { time, fire, heat, size: place.size, to: isForging ? ANVIL_X + shift + 3 : undefined, breath }, at(5.6, 1.4 + gapeOf(step) * 0.35))
+    else if (rings !== undefined) paintRings(picture, scale, rings, at(8, 0.5))
     else if (face === 'asleep' || face === 'drowsy') paintSnores(picture, scale, time, at(8, -1))
     else if (!isAlert) paintSmoke(picture, scale, time, at(7.6, -0.6), face === 'cross')
+    if (raven !== undefined) paintRaven(picture, raven, at(8, 0)[0] * scale)
+    if (comet !== undefined) paintComet(picture, scale, comet, at(7, 0), breath.ramp)
     if (roar !== undefined) paintRoar(picture, scale, roar, at(7, 1.5))
   }
   if (isAlert && !isAway && time % 1 < 0.7) {
@@ -177,11 +223,17 @@ export function paint(width: number, pose: Pose, height = heightOf(width)): Pict
 }
 
 export const heightOf = (width: number) => 2 * Math.round((width * ART_HEIGHT) / ART_WIDTH / 2)
-export const blank = (width: number, height: number): Picture => ({ width, height, pixels: new Int32Array(width * height).fill(CLEAR) })
+const frameOf = (time: number) => Math.floor((time / LOOP_SECONDS) * LOOP_FRAMES) % LOOP_FRAMES
+const framed = (time: number) => (frameOf(time) / LOOP_FRAMES) * LOOP_SECONDS
+const eyeOf = (place: Place, scale: number, [headX, headY]: Point): Point => {
+  const [x, y] = put(place, [headX + 0.4, headY - 0.5])
+
+  return [Math.floor(x * scale), Math.floor(y * scale)]
+}
 
 /** A copy of the body for this pose, drawn at most once. */
 function bodyAt(width: number, height: number, time: number, fire: number, lean: number, stage: Stage, breed: Breed, face: Face): Picture {
-  const frame = Math.floor((time / LOOP_SECONDS) * LOOP_FRAMES) % LOOP_FRAMES
+  const frame = frameOf(time)
   const key = `${width}:${height}:${stage}:${breed}:${face}:${frame}:${fire}:${lean}`
   // A lair dragged through many widths would keep them all.
   if (bodies.size > MAX_BODIES) bodies.clear()
@@ -189,20 +241,6 @@ function bodyAt(width: number, height: number, time: number, fire: number, lean:
   bodies.set(key, body)
 
   return { ...body, pixels: body.pixels.slice() }
-}
-
-/** Copies a sprite of palette letters onto whole pixels; a space stays clear. One `isBehind` fills only what is clear. */
-export function stamp(picture: Picture, left: number, top: number, rows: readonly string[], colors: Readonly<Record<string, number>>, isBehind = false) {
-  rows.forEach((row, y) => {
-    for (let x = 0; x < row.length; x++) {
-      const color = colors[row[x]!]
-      const px = left + x
-      const py = top + y
-
-      if (color === undefined || px < 0 || py < 0 || px >= picture.width || py >= picture.height) continue
-      if (!isBehind || picture.pixels[py * picture.width + px] === CLEAR) picture.pixels[py * picture.width + px] = color
-    }
-  })
 }
 
 const WHELP = ['      HH ', 'W    HHYH', ' WW  HHHL', 'H WWHHH  ', 'H HHHBB  ', ' HHHHBB  ', '  H  H   '] as const
@@ -256,20 +294,6 @@ function paintEgg(picture: Picture, scale: number, middle: number, time: number,
 
     return pick(HIDE, 0.72 - dx * 0.05 - dy * 0.05)
   })
-}
-
-/** Colors whole pixels of `picture` inside a box given in art space. */
-function cover(picture: Picture, scale: number, box: readonly [number, number, number, number], at: (x: number, y: number) => number) {
-  const [left, top, right, bottom] = box
-  const { width, height, pixels } = picture
-
-  for (let y = Math.max(0, Math.floor(top * scale)); y < Math.min(height, Math.ceil(bottom * scale)); y++) {
-    for (let x = Math.max(0, Math.floor(left * scale)); x < Math.min(width, Math.ceil(right * scale)); x++) {
-      const color = at((x + 0.5) / scale, (y + 0.5) / scale)
-
-      if (color !== CLEAR) pixels[y * width + x] = color
-    }
-  }
 }
 
 /** How far the heap stands above the floor at `x`. */
@@ -328,26 +352,6 @@ function paintHoard(picture: Picture, scale: number, time: number, hoard: number
     if (Math.sin(time * 2.2 + seed * 40) > 0.985) return GOLD[5]!
 
     return pick(GOLD, 0.5 + (seed - 0.5) * 0.4 + (depth < 1 ? 0.22 : -depth * 0.07))
-  })
-}
-
-/** A cone of rolling tongues, hot at the mouth, breaking up at the far end. */
-function paintFire(picture: Picture, scale: number, time: number, fire: number, [mouthX, mouthY]: Point, size: number) {
-  const right = picture.width / scale
-  const reach = (right - mouthX) * Math.min(1, fire * 1.15) * size
-
-  cover(picture, scale, [mouthX, 0, right, ART_HEIGHT], (x, y) => {
-    const far = (x - mouthX) / reach
-
-    if (far > 1) return CLEAR
-
-    const roll = Math.sin(x * 0.9 - time * 13) * 0.8 + Math.sin(x * 0.45 - time * 8 + 2) * 0.9
-    const spread = (1.1 + far * 6) * size
-    const off = Math.abs(y - mouthY - far * 2.6 - roll * far * 1.2) / spread
-    const torn = noise(Math.floor(x * 1.1 - time * 15), Math.floor(y * 1.1)) * far * 0.7
-    const heat = 1 - off - torn - far * 0.25
-
-    return heat <= 0.02 ? CLEAR : pick(FLAME, heat * 1.15)
   })
 }
 
@@ -478,14 +482,14 @@ function easel(width: number, height: number, scaling: number, { size, x, y }: P
 
 /** Everything but the hoard, the fire and the smoke. */
 function paintBody(width: number, height: number, time: number, fire: number, lean: number, stage: Stage, breed: Breed, face: Face): Picture {
-  const { HIDE, WING, FAR, OUTLINE } = BREEDS[breed]
+  const { HIDE, WING, FAR, OUTLINE, HORN, horn: [hornLength, hornRise], spine: [spineColor, spineTall, spineWide], breath } = BREEDS[breed]
   const scale = scaleOf(height)
   const place = placeOf(stage, extraOf(width, height))
   const isAncient = stage === 'ancient'
   const isElder = isAncient || stage === 'elder'
   const { limb, polygon, finish } = easel(width, height, scale, place, OUTLINE)
   const turn = (time * 2 * Math.PI) / LOOP_SECONDS
-  const breath = Math.sin(turn * 2)
+  const chestRise = Math.sin(turn * 2)
   const beat = Math.sin(turn * 2 - 0.6)
 
   /** A wing from its shoulder: `lift` raises the tips. */
@@ -513,7 +517,7 @@ function paintBody(width: number, height: number, time: number, fire: number, le
 
   const [headX, headY] = headOf(time, fire, lean)
   const swing = Math.sin(turn)
-  const chest = 0.18 * breath
+  const chest = 0.18 * chestRise
 
   wing(38, 9.4, beat * 0.9 + 0.6, FAR, FAR)
 
@@ -535,8 +539,8 @@ function paintBody(width: number, height: number, time: number, fire: number, le
   // Spines from the skull to the haunch.
   const spines: readonly Point[] = [[43.2 + Math.min(0, lean) * 0.6, 4.7 + Math.max(0, lean) * 0.8], [41.4, 7.2], [38.2, 8.4], [22.4, 11], [19, 13.6], [14.6, 14.8], [10, 14.8]]
   for (const [x, y] of spines) {
-    const tall = isElder ? 1.7 : 1
-    polygon([[x - 1.6 * tall, y - 1.8 * tall], [x - 1, y + 0.8], [x + 1.1, y + 0.5]], () => (isAncient ? GOLD[4]! : BONE[1]!))
+    const tall = (isElder ? 1.7 : 1) * spineTall
+    polygon([[x - 1.6 * tall, y - 1.8 * tall], [x - spineWide, y + 0.8], [x + 1.1 * spineWide, y + 0.5]], () => (isAncient ? GOLD[4]! : spineColor))
   }
 
   // Haunch and near legs.
@@ -549,10 +553,10 @@ function paintBody(width: number, height: number, time: number, fire: number, le
 
   // Head: far horn, jaw, skull, near horn, eye.
   const gape = gapeOf(fire)
-  const horn = isElder ? 1.35 : 1
-  limb([[headX - 2.4, headY - 1.6, 0.8 * horn], [headX - 5 * horn, headY - 3.6, 0.5 * horn], [headX - 8 * horn, headY - 4.2, 0.25 * horn]], BONE, 0.4)
+  const horn = (isElder ? 1.35 : 1) * hornLength
+  limb([[headX - 2.4, headY - 1.6, 0.8 * horn], [headX - 5 * horn, headY - 3.6 - hornRise * 0.3, 0.5 * horn], [headX - 8 * horn, headY - 4.2 - hornRise, 0.25 * horn]], HORN, 0.4)
   limb([[headX - 1.4, headY + 1.2, 1.2], [headX + 4.6, headY + 1.6 + gape, 0.7]], HIDE, 0.45)
-  if (fire > 0.05) polygon([[headX, headY + 0.8], [headX + 6.4, headY + 0.8], [headX + 4.6, headY + 1.3 + gape]], () => FLAME[4]!)
+  if (fire > 0.05) polygon([[headX, headY + 0.8], [headX + 6.4, headY + 0.8], [headX + 4.6, headY + 1.3 + gape]], () => breath.ramp[4]!)
   limb([[headX - 1.6, headY - 0.2, 2], [headX + 1.6, headY - 0.1, 1.5], [headX + 6, headY + 0.4, 0.95]], HIDE, 0.45)
   limb([[headX + 6.3, headY - 0.5, 0.45], [headX + 6.4, headY - 0.6, 0.4]], HIDE, 0)
   for (const x of [2.4, 4.4, 6.2]) polygon([[headX + x - 0.6, headY + 1], [headX + x + 0.6, headY + 1], [headX + x, headY + 2.4]], () => BONE[2]!)
@@ -560,17 +564,14 @@ function paintBody(width: number, height: number, time: number, fire: number, le
   const picture = finish()
 
   // The eye goes on last, on whole pixels, so averaging never muddies it: a dark socket, then the glow.
-  const [lookX, lookY] = put(place, [headX + 0.4, headY - 0.5])
-  const eyeX = Math.floor(lookX * scale)
-  const eyeY = Math.floor(lookY * scale)
+  const [eyeX, eyeY] = eyeOf(place, scale, [headX, headY])
   const isBlinking = lean < 0 || face === 'asleep' || (face === 'drowsy' ? time % 3.6 < 2.4 : time % 3.6 < 0.19)
   picture.pixels[eyeY * width + eyeX - 1] = OUTLINE
   picture.pixels[eyeY * width + eyeX] = isBlinking ? OUTLINE : face === 'cross' ? 0xff3b30 : 0xfff27a
 
-  // So do the marks of age: a beard under the jaw, then a crown.
+  // So does the mark of age, a beard under the jaw.
   const chin = Math.round((headY + 1.6 + gape * 0.6 + HEADROOM) * scale)
   if (isElder) stamp(picture, eyeX + 2, chin, ['LL', 'L '], { L: BONE[1]! })
-  if (isAncient) stamp(picture, eyeX - 3, eyeY - 3, ['G G G', 'GRGRG'], JEWELS)
 
   return picture
 }
@@ -588,8 +589,13 @@ export const flierWidth = (stage: Stage) => ({ egg: 28, whelp: 28, wyrm: 42, eld
 export const skyRows = (stage: Stage) => (flierHeight(flierWidth(stage)) + SWOOP) / 2
 const flierHeight = (width: number) => 2 * Math.round((width * FLIER_HEIGHT) / FLIER_WIDTH / 2)
 
+/** What goes with it across the sky. */
+export type Trim = { hat?: Hat; hasSparks?: boolean; text?: string }
+/** Seconds more that the sky is needed once it has crossed. */
+export const lingerOf = (text?: string) => (text ? WRITING_SECONDS : 0)
+
 /** The sky `columns` wide with the dragon's tail at column `x`, `time` seconds into the flight. */
-export function paintSky(columns: number, stage: Stage, x: number, time: number, breed: Breed = 'red'): Picture {
+export function paintSky(columns: number, stage: Stage, x: number, time: number, breed: Breed = 'red', { hat, hasSparks = false, text }: Trim = {}): Picture {
   const width = flierWidth(stage)
   const frame = Math.floor(time * FLAPS_PER_SECOND * FLAP_FRAMES) % FLAP_FRAMES
   const key = `${width}:${breed}:${frame}`
@@ -599,19 +605,32 @@ export function paintSky(columns: number, stage: Stage, x: number, time: number,
   const sky = blank(columns, flier.height + SWOOP)
   const left = Math.round(x)
   const top = Math.round((SWOOP / 2) * (1 + Math.sin(time * 1.7)))
+  const { ramp } = BREEDS[breed].breath
+
+  if (text) paintWriting(sky, text, x, ramp)
+  // Sparks among fresh letters would only smudge them.
+  if (hasSparks && !text) {
+    for (let i = 0; i < 40; i++) {
+      const back = i * 1.3 + noise(i, Math.floor(time * 10)) * 3
+      dot(sky, left - back, top + flier.height * 0.55 + (noise(i, Math.floor(time * 14)) - 0.5) * (2 + back * 0.22), pick(ramp, 1 - i / 40))
+    }
+  }
 
   for (let row = 0; row < flier.height; row++) {
     for (let column = Math.max(0, -left); column < Math.min(width, columns - left); column++) {
-      sky.pixels[(row + top) * columns + left + column] = flier.pixels[row * width + column]!
+      const color = flier.pixels[row * width + column]!
+      if (color !== CLEAR) sky.pixels[(row + top) * columns + left + column] = color
     }
   }
+  const worn = hat ?? (stage === 'ancient' ? 'crown' : undefined)
+  if (worn) paintHat(sky, worn, left + Math.floor((47 * width) / FLIER_WIDTH), top + Math.floor(((11.5 - Math.sin((frame / FLAP_FRAMES) * 2 * Math.PI) * 0.8) * width) / FLIER_WIDTH))
 
   return sky
 }
 
 /** The dragon stretched out in flight, `flap` from 0 to 1 through one wingbeat. */
 function paintFlier(width: number, flap: number, breed: Breed): Picture {
-  const { HIDE, WING, FAR, OUTLINE } = BREEDS[breed]
+  const { HIDE, WING, FAR, OUTLINE, HORN, spine: [spineColor] } = BREEDS[breed]
   const { limb, polygon, finish } = easel(width, flierHeight(width), width / FLIER_WIDTH, { size: 1, x: 0, y: 0 }, OUTLINE)
   const beat = Math.sin(flap * 2 * Math.PI)
   const trail = Math.sin(flap * 2 * Math.PI - 1.2)
@@ -642,8 +661,8 @@ function paintFlier(width: number, flap: number, breed: Breed): Picture {
   limb([[22, y, 2.8], [29, y - 0.2, 3.1], [35, y - 0.6, 2.7]], HIDE)
   limb([[24, y + 2, 0.9], [34, y + 1.4, 1]], BELLY, 0)
   limb([[35, y - 0.6, 2.4], [40, y - 1.8, 1.8], [45, y - 2.4, 1.6]], HIDE)
-  for (const x of [20, 24.5, 38, 41.5]) polygon([[x - 1.8, y - 4.4], [x - 1, y - 2], [x + 1, y - 2.2]], () => BONE[1]!)
-  limb([[44.5, y - 3.8, 0.7], [40.5, y - 6, 0.3]], BONE, 0.4)
+  for (const x of [20, 24.5, 38, 41.5]) polygon([[x - 1.8, y - 4.4], [x - 1, y - 2], [x + 1, y - 2.2]], () => spineColor)
+  limb([[44.5, y - 3.8, 0.7], [40.5, y - 6, 0.3]], HORN, 0.4)
   limb([[45, y - 2.6, 1.9], [48, y - 2.4, 1.4], [52.5, y - 1.8, 0.8]], HIDE, 0.45)
   wing(31, beat, WING, HIDE)
 
@@ -681,28 +700,4 @@ function shrink(canvas: Int32Array, wide: number, width: number, height: number)
   }
 
   return { width, height, pixels }
-}
-
-const DEFAULT_COLOR = 0x01000000
-
-/** A picture as a `Raster`'s `cells`, two pixels to a cell. */
-export function cellsOf({ width, height, pixels }: Picture): string {
-  const words = new Uint32Array((width * height * 3) / 2)
-  let at = 0
-
-  for (let y = 0; y < height; y += 2) {
-    for (let x = 0; x < width; x++) {
-      const upper = pixels[y * width + x]!
-      const lower = pixels[(y + 1) * width + x]!
-      const isLowerOnly = upper === CLEAR && lower !== CLEAR
-      const [glyph, front, back] = isLowerOnly ? [0x2584, lower, upper] : [upper === CLEAR ? 0x20 : 0x2580, upper, lower]
-
-      words[at++] = glyph
-      words[at++] = front === CLEAR ? DEFAULT_COLOR : front
-      words[at++] = back === CLEAR ? DEFAULT_COLOR : back
-    }
-  }
-
-  // Every engine that runs mods has toBase64; the ES2023 types do not know it yet.
-  return (new Uint8Array(words.buffer) as Uint8Array & { toBase64: () => string }).toBase64()
 }

@@ -1,7 +1,10 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
-import { BREED_NAMES, cellsOf, paint, paintSky, skyRows } from './art'
-import { barsOf, BLANK, chronicleFrom, dragonOf, hoardOf, isSearch, join, lairFrom, moodOf, nextStageAt, noted, outcomeOf, projectOf, runawayFrom, stageOf, tallyOn, treasuresOf } from './lair'
+import { BREED_NAMES, paint, paintSky, skyRows } from './art'
+import { BARE, bondOf, bought, cared, denFrom, findWare, MEDALS, purseOf, questsOn, settle, WARES, wearing } from './den'
+import { paintFireworks, writable } from './fx'
+import { barsOf, BLANK, captionOf, chronicleFrom, dayOf, dragonOf, hasPushed, jobOf, NO_TALLY, programOf, streakOf, sum, weatherOf, hoardOf, isSearch, join, lairFrom, moodOf, nextStageAt, noted, outcomeOf, projectOf, runawayFrom, stageOf, tallyOn, treasuresOf } from './lair'
+import { captionCells, cellsOf, svgOf } from './pixels'
 import { paintLair, skyOf } from './scene'
 
 const band = (props: { isWorking?: boolean; bodyColumns?: number; maxRows?: number } = {}) =>
@@ -32,7 +35,7 @@ for (const [name, props, columns, rows] of cases) {
       return <Text>engine</Text>
     })
     const ui = await $.ui.mount(band(props))
-    const raster = await ui.find({ type: 'Raster' })
+    const raster = await ui.find({ key: 'wyrm' })
     expect(raster?.props.columns).toBe(columns)
     expect(raster?.props.rows).toBe(rows)
     if (columns === undefined) expect((await ui.find({ type: 'Text', text: /engine/ }))?.text).toBe('engine')
@@ -45,7 +48,7 @@ test('every pose packs to a full grid at every size', () => {
     for (const stage of ['egg', 'whelp', 'wyrm', 'elder', 'ancient'] as const) {
       for (let i = 0; i < 14; i++) {
         const cells = cellsOf(
-          paint(columns, { time: i * 0.7, fire: i % 3 ? 0 : 1, hoard: i / 14, stage, lean: (i % 7) - 3, roar: i / 14, love: i / 5, whelps: i % 4, isAway: i === 13, treasures: i % 5, coins: { age: i / 10, count: i, seed: i }, breed: BREED_NAMES[i % 6], face: (['awake', 'drowsy', 'asleep', 'cross'] as const)[i % 4], isAlert: i % 5 === 0, guest: { kind: (['mouse', 'knight', 'bat'] as const)[i % 3]!, age: i / 2 } }, rows * 2),
+          paint(columns, { time: i * 0.7, fire: i % 3 ? 0 : 1, hoard: i / 14, stage, lean: (i % 7) - 3, roar: i / 14, love: i / 5, whelps: i % 4, isAway: i === 13, treasures: i % 5, coins: { age: i / 10, count: i, seed: i }, breed: BREED_NAMES[i % 6], face: (['awake', 'drowsy', 'asleep', 'cross'] as const)[i % 4], isAlert: i % 5 === 0, heat: i / 14, hat: ([undefined, 'party', 'santa', 'wizard', 'viking', 'tophat', 'halo'] as const)[i % 7], isForging: i % 4 === 1, raven: i % 3 ? undefined : i / 2, comet: i / 9, rings: i / 4, guest: { kind: (['mouse', 'knight', 'bat'] as const)[i % 3]!, age: i / 2 } }, rows * 2),
         )
         expect(cells.length).toBe(columns * rows * 16)
       }
@@ -137,7 +140,7 @@ test('a commit is worth more than another call, and a treasure is announced', as
   expect(toasts).toEqual(['Something glints in the hoard: a golden chalice.'])
   await $.turn.complete({ turnId: 'a', isAborted: false, durationMs: 1000, answer: 'done', reason: 'answer' })
   const ui = await $.ui.mount({ ...lairPane, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text', text: /gold/ }))?.text).toBe('1001 gold, 3999 more to become an elder')
+  expect((await ui.find({ type: 'Text', text: /gold/ }))?.text).toMatch(/^10\d\d gold, 39\d\d more to become an elder$/)
   await ui.unmount()
 })
 
@@ -175,13 +178,28 @@ test('the dragon keeps moving when one turn runs straight into the next, and sto
 })
 
 /** The engine beneath the mod, holding `gold` in the store. */
-const world = (on: On, gold: number, hasStore = true, { timer, root }: { timer?: object; root?: string } = {}) => {
+const world = (on: On, gold: number, hasStore = true, { timer, root, den, home = { USERPROFILE: 'C:/Users/me' } }: { timer?: object; root?: string; den?: object; home?: Record<string, string> } = {}) => {
   const clock = mock.clock(on)
   const toasts: string[] = []
   const sites = new Set<string>()
-  if (hasStore) mock.store(on, { lair: { gold, pets: 0, treats: 0, flights: 0 } })
+  const words: string[] = []
+  if (hasStore) mock.store(on, { lair: { gold, pets: 0, treats: 0, flights: 0 }, ...(den && { den }) })
+  const sounds: string[] = []
+  const chimes: string[] = []
+  on('audio.play', (_, e) => {
+    sounds.push(String(e.clip.asset))
+    return { value: undefined }
+  })
+  on('process.run', (_, e) => {
+    chimes.push(String(e.argv?.[0]))
+    return { deny: 'none here' }
+  })
   on('ui.blit', (_, e) => {
     sites.add(e.requestId)
+    if (e.key === 'wyrm-says' && 'cells' in e) {
+      const cells = new Uint32Array(Uint8Array.from(atob(e.cells ?? ''), letter => letter.charCodeAt(0)).buffer)
+      words.push(Array.from({ length: cells.length / 3 }, (_, i) => String.fromCodePoint(cells[i * 3]!)).join('').trim())
+    }
     return { value: {} }
   })
   on('ui.toast', (_, e) => {
@@ -191,7 +209,7 @@ const world = (on: On, gold: number, hasStore = true, { timer, root }: { timer?:
   on('ui.open', () => ({ value: { isPlaced: true } }))
   if (hasStore) on('command.register', () => ({ value: { command: 'wyrm' } }))
   on('agent.list', () => ({ value: [] }))
-  mock.env(on, { USERPROFILE: 'C:/Users/me' })
+  mock.env(on, home)
   on('fs.read', (_, e) => (timer && e.path.replaceAll('\\', '/').endsWith('/.claude/cache/harvest-timer.json') ? { value: JSON.stringify(timer) } : { deny: 'missing' }))
   on('session.repo', () => ({ value: root === undefined ? null : { root, remote: null, internal: false, name: null } }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 100 }, rateLimits: [] } }))
@@ -200,8 +218,11 @@ const world = (on: On, gold: number, hasStore = true, { timer, root }: { timer?:
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: 'done' }))
-  on('tool.call', (_, e) => (e.tool === 'Bash' && e.command === 'false' ? { isError: true, result: 'no', text: 'no' } : { result: {}, text: e.tool === 'Bash' && e.command.startsWith('git commit') ? '[main 1a2b3c4] Fix it' : 'ok' }))
-  return { clock, toasts, sites }
+  on('tool.call', async (_, e) => {
+    if (e.tool === 'Bash' && e.command.endsWith('slow')) await clock.sleep(5000)
+    return e.tool === 'Bash' && (e.command === 'false' || e.command === 'npm test -- broken') ? { isError: true, result: 'no', text: 'no' } : { result: {}, text: e.tool === 'Bash' && e.command.startsWith('git commit') ? '[main 1a2b3c4] Fix it' : 'ok' }
+  })
+  return { clock, toasts, sites, words, sounds, chimes }
 }
 
 const lairPane = { plugin: 'hoard-wyrm', component: 'Pane', requestId: 'wyrm-lair', props: { title: 'Lair', isFocused: false, bodyColumns: 70, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} } } as const
@@ -294,9 +315,11 @@ test('gold earned while a save is under way is saved too', async ($, on) => {
   const ui = await $.ui.mount({ ...lairPane, surface: 'terminal' })
   const presses = Promise.all([ui.press({ key: 'pet' }), ui.press({ key: 'feed' }), $.tool.call({ tool: 'Bash', command: 'ls' }), ui.press({ key: 'pet' })])
   const ended = $.turn.complete({ turnId: 'a', isAborted: false, durationMs: 1000, answer: 'done', reason: 'answer' })
-  await clock.advance(1000)
+  await clock.advance(5000)
   await Promise.all([presses, ended])
-  expect(written).toEqual({ gold: 401, pets: 2, treats: 1, flights: 0 })
+  // Petting it may be one of that day's quests.
+  const paid = questsOn(dayOf(0)).some(quest => quest.id === 'scratch') ? 10 : 0
+  expect(written).toEqual({ gold: 401 + paid, pets: 2, treats: 1, flights: 0 })
   await ui.unmount()
 })
 
@@ -340,7 +363,7 @@ test('the history adds up, is trimmed, and survives damage', () => {
   const noon = new Date(2026, 11, 23, 12).getTime()
   const day = 86_400_000
   const story = join(noted(noon, { gold: 3 }, ['b']), join(noted(noon - day, { gold: 8 }, ['a']), noted(noon, { gold: 1, commits: 1 })))
-  expect(tallyOn(story, noon)).toEqual({ gold: 4, commits: 1, passes: 0, fails: 0 })
+  expect(tallyOn(story, noon)).toMatchObject({ gold: 4, commits: 1, passes: 0, fails: 0 })
   expect(story.entries.map(entry => entry.text)).toEqual(['a', 'b'])
   expect(barsOf(story, noon, 3)).toBe('·█▄')
   let long = BLANK
@@ -413,4 +436,274 @@ test('it answers its command even when nothing can be read back', async ($, on) 
   })
   await $.session.start(start)
   expect(commands).toEqual(['wyrm'])
+})
+
+const say = (args: string) => ({ ...flyCommand, args })
+const tallied = (part: object) => sum(NO_TALLY, part)
+
+test('the shop sells a thing once, for gold that is there, and what is spent is never lost to growth', () => {
+  expect(bought(BARE, 'party', 39)).toBe(BARE)
+  const one = bought(BARE, 'party', 100)
+  expect([one.hat, purseOf(one, 100)]).toEqual(['party', 60])
+  expect(bought(one, 'party', 1000)).toBe(one)
+  expect(bought(one, 'santa', 100)).toBe(one)
+  expect(wearing(one, 'halo')).toBe(one)
+  expect('hat' in wearing(one, undefined)).toBe(false)
+  expect([findWare('Wizard Hat')?.id, findWare('books')?.id, findWare('helm')?.id, findWare('')]).toEqual(['wizard', 'books', 'viking', undefined])
+  expect(new Set(WARES.map(ware => ware.id)).size).toBe(WARES.length)
+})
+
+test('a damaged den reads as a bare one, and a sound one comes back whole', () => {
+  for (const stored of [undefined, 'x', [], { owned: { crown: 1, party: 'free' }, hat: 'halo', bond: -3, care: 4, done: [1], deeds: { edits: 'x' }, medals: { fake: 1 } }]) expect(denFrom(stored)).toEqual(BARE)
+  const den = { ...bought(BARE, 'party', 100), bond: 12, isMuted: true, medals: { smith: 5 }, deeds: tallied({ edits: 100 }) }
+  expect(denFrom(JSON.parse(JSON.stringify(den)))).toEqual(den)
+})
+
+test('the bond grows by the day, not by the click', () => {
+  let den = BARE
+  for (let i = 0; i < 50; i++) den = cared(den, '2026-12-27', 'pet')
+  expect(den.bond).toBe(5)
+  den = cared(den, '2026-12-28', 'pet')
+  expect(den.bond).toBe(8)
+  expect([0, 9, 10, 30, 75, 150, 900].map(bond => bondOf(bond).at)).toEqual([0, 0, 10, 30, 75, 150, 150])
+})
+
+test('quests are the same all day, and are paid once', () => {
+  const now = new Date(2026, 11, 27, 12).getTime()
+  const day = dayOf(now)
+  expect(questsOn(day)).toEqual(questsOn(day))
+  expect(new Set(Array.from({ length: 40 }, (_, i) => questsOn(dayOf(now + i * 86_400_000)).map(quest => quest.id)).flat()).size).toBe(10)
+  const today = tallied(Object.fromEntries(Object.keys(NO_TALLY).map(deed => [deed, 99])))
+  const seen = { now, tallyOf: () => today, streak: 0, feats: new Set<never>() }
+  const first = settle(BARE, NO_TALLY, seen)
+  expect([first.quests.length, first.den.quests, first.den.bond, first.gift]).toEqual([3, 3, 15, bondOf(15).gift])
+  expect(settle(first.den, NO_TALLY, seen).quests).toEqual([])
+  expect(settle(first.den, NO_TALLY, { ...seen, now: now + 86_400_000 }).quests.length).toBe(3)
+})
+
+test('every medal can be won, once', () => {
+  const now = new Date(2026, 11, 27, 12).getTime()
+  const rich = { ...BARE, bond: 150, quests: 25, owned: Object.fromEntries(WARES.map(ware => [ware.id, ware.price])) }
+  const seen = { now, tallyOf: () => NO_TALLY, streak: 30, feats: new Set(['comeback', 'owl', 'swarm'] as const) }
+  const { den, medals } = settle(rich, tallied({ edits: 100, searches: 500, passes: 100, commits: 100 }), seen)
+  expect(medals.length).toBe(MEDALS.length)
+  expect(settle(den, NO_TALLY, seen).medals).toEqual([])
+})
+
+test('a streak counts days in a row, and today does not break it', () => {
+  const noon = new Date(2026, 11, 27, 12).getTime()
+  const back = (...days: number[]) => days.reduce((all, day) => join(all, noted(noon - day * 86_400_000, { gold: 1 })), BLANK)
+  expect([back(), back(0), back(1, 2), back(0, 1, 2), back(0, 2), back(2)].map(story => streakOf(story, noon))).toEqual([0, 1, 2, 3, 1, 0])
+})
+
+test('it says what it does, and never what a command was given', () => {
+  const says = (tool: string, input: object) => jobOf(tool, { ...input }).says
+  expect(says('Edit', { file_path: '/a/b/art.ts' })).toBe('forging art.ts')
+  expect(says('Read', { file_path: 'C:\\x\\y.md' })).toBe('reading y.md')
+  expect(says('Bash', { command: 'cd app && npm test' })).toBe('running tests')
+  expect(says('Bash', { command: 'git add -A && git commit -m x && git push' })).toBe('pushing')
+  expect(says('Bash', { command: 'TOKEN=secret curl -H "Authorization: abc" https://x' })).toBe('running curl')
+  expect(['cd a; ./gradlew build', '"$X" y', 'export A=b\nmake all', '', 'KEY="two words" node x.js'].map(programOf)).toEqual(['gradlew', 'a command', 'make', 'a command', 'node'])
+  for (const command of ['TOKEN=$(echo hunter2 | base64) curl x', 'PASSWORD="abc;hunter2 x" psql', 'export PASSWORD="abc;hunter2 x"', 'K=`a|hunter2` x', 'K=a\\ hunter2 x', 'cd a; K="x\\";hunter2" y', 'A=(b hunter2 c)', "K='a\nhunter2' x", 'cd a && cat <<E\nhunter2\nE']) expect(programOf(command)).not.toMatch(/hunter2/)
+  expect([jobOf('WebSearch', {}).kind, jobOf('Agent', {}).kind, jobOf('mcp__x__get_section', {}).kind, jobOf('mcp__x__save', {}).kind]).toEqual(['web', 'call', 'sniff', 'use'])
+  expect([captionOf('x', 2), captionOf('x', 42.9), captionOf('x', 125, 2)]).toEqual(['x', 'x · 42s', 'x +2 · 2m05s'])
+})
+
+test('only a push that sent something is a push', () => {
+  const cases = [['git push', 'a..b main -> main', true], ['git push -u origin x 2>&1 | tail -1', '', true], ['git push --dry-run', '', false], ['git push -n | cat', '', false], ['git push 2>&1 | tail -n 5', '', true], ['git push', 'Everything up-to-date', false], ['git push', ' ! [rejected] main', false], ['git stash push', '', false], ['echo git push', '', false]] as const
+  for (const [command, output, sent] of cases) expect(`${command}: ${hasPushed(command, output)}`).toBe(`${command}: ${sent}`)
+})
+
+test('the weather outside follows the session', () => {
+  const calm = { fails: 0, context: 0, hasJustPassed: false, breed: 'red' } as const
+  expect([calm, { ...calm, fails: 1 }, { ...calm, fails: 3 }, { ...calm, hasJustPassed: true }, { ...calm, context: 80 }, { ...calm, breed: 'frost' as const }].map(weatherOf)).toEqual(['clear', 'rain', 'storm', 'rainbow', 'fog', 'snow'])
+})
+
+const pairsOf = (cells: string) => {
+  const words = new Uint32Array(Uint8Array.from(atob(cells), letter => letter.charCodeAt(0)).buffer)
+  const pairs = new Set<string>()
+  for (let i = 0; i < words.length; i += 3) pairs.add(`${words[i + 1]}:${words[i + 2]}`)
+  return pairs.size
+}
+
+test('the cave with everything in it is full, and small enough for every surface', () => {
+  const decor = new Set(['mushrooms', 'banner', 'crystals', 'fireflies', 'books', 'aurora'] as const)
+  for (const weather of ['clear', 'rain', 'storm', 'fog', 'snow', 'rainbow'] as const) {
+    for (const hour of [0, 6, 12, 19]) {
+      const pose = { time: 7.1, fire: 1, hoard: 1, whelps: 3, treasures: 4, stage: 'ancient', breed: 'sapphire' } as const
+      const { pixels } = paintLair(140, 60, hour, pose, { weather, decor })
+      expect(pixels.some(color => color < 0)).toBe(false)
+      // A terminal paints 1024 pairs of colors at once.
+      expect(pairsOf(cellsOf(paintLair(140, 60, hour, pose, { weather, decor })))).toBeLessThan(1024)
+      expect(svgOf(paintLair(96, 42, hour, pose, { weather, decor })).length).toBeLessThan(131_072)
+    }
+  }
+})
+
+test('words fit the row and the sky they are written on', () => {
+  expect(captionCells('reading “x”.ts', 40, 0).length).toBe(40 * 16)
+  expect(captionCells('a name far too long for it', 9, 0).length).toBe(9 * 16)
+  expect([writable('ship it! 🚀', 100), writable('abcdef', 16), writable('🚀', 100)]).toEqual(['SHIP IT!', 'ABC', ''])
+  expect(cellsOf(paintSky(80, 'ancient', 60, 2, 'frost', { hat: 'halo', hasSparks: true, text: 'HELLO' })).length).toBe(80 * skyRows('ancient') * 16)
+  for (let time = 0; time < 7; time += 0.3) expect(cellsOf(paintFireworks(90, time)).length).toBe(90 * 14 * 16)
+})
+
+test('on a Mac it chimes after a long turn, and not when muted', async ($, on) => {
+  const { sounds, chimes } = world(on, 400, true, { home: { HOME: '/Users/me' } })
+  const long = { turnId: 'a', isAborted: false, durationMs: 40_000, answer: 'done', reason: 'answer' } as const
+  await $.session.start(start)
+  await $.turn.complete(long)
+  expect([sounds, chimes]).toEqual([['sounds/chime.wav'], []])
+  expect((await $.command.run(say('mute'))).text).toBe('It will be quiet.')
+  await $.turn.complete(long)
+  expect(sounds.length).toBe(1)
+})
+
+test('on Windows, Windows chimes; and a session nobody sits at is silent', async ($, on) => {
+  const { sounds, chimes } = world(on, 400)
+  const long = { turnId: 'a', isAborted: false, durationMs: 40_000, answer: 'done', reason: 'answer' } as const
+  await $.session.start(start)
+  await $.turn.complete(long)
+  expect([sounds.length, chimes.length]).toEqual([0, 1])
+  await $.session.start({ ...start, isInteractive: false })
+  await $.turn.complete(long)
+  expect(chimes.length).toBe(1)
+})
+
+test('a hat is bought and worn from the shop, on every surface', async ($, on) => {
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    if (surface === 'terminal') {
+      world(on, 500)
+      await $.session.start(start)
+      expect((await $.command.run(say('buy halo'))).text).toMatch(/5500 more to go/)
+      await $.command.run(say('shop'))
+    }
+    const ui = await $.ui.mount({ ...lairPane, surface })
+    if (surface === 'terminal') await ui.press({ key: 'ware-wizard' })
+    await ui.unmount()
+    const again = await $.ui.mount({ ...lairPane, surface })
+    expect((await again.find({ type: 'Text', text: /to spend/ }))?.text).toMatch(/^100 gold/)
+    expect((await again.find({ key: 'ware-wizard' }))?.props.label).toBe('Take off')
+    for (const page of ['quests', 'medals', 'lair', 'shop']) await again.press({ key: `page-${page}` })
+    await again.unmount()
+  }
+  expect((await $.command.run(say('wear none'))).text).toBe('Its head is bare.')
+  expect((await $.command.run(say('wear viking'))).text).toMatch(/do not have/)
+  expect((await $.command.run(say('wear wizard'))).text).toBe('It wears the Wizard hat.')
+})
+
+test('the lair is a picture where there is no Raster', async ($, on) => {
+  world(on, 400)
+  await $.session.start(start)
+  for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...lairPane, surface })
+    expect((await ui.find({ type: 'Svg' }))?.props.source).toMatch(/^<svg/)
+    await ui.unmount()
+  }
+})
+
+test('tricks take trust, and then the sky is written on', async ($, on) => {
+  const { clock, sites } = world(on, 400, true, { den: { bond: 29 } })
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>engine</Text>
+  })
+  await $.session.start(start)
+  const sky = await $.ui.mount(underlay)
+  expect((await $.command.run(say('trick'))).text).toMatch(/smoke rings/)
+  expect((await $.command.run(say('write hello'))).text).toMatch(/bond of 30, and yours is 29/)
+  await $.command.run(say('pet'))
+  expect((await $.command.run(say('fireworks'))).text).toMatch(/bond of 75/)
+  expect((await $.command.run(say('write hello'))).text).toBe('It takes off to write HELLO.')
+  await clock.advance(1000)
+  expect(sites.has('site:underlay')).toBe(true)
+  // Across the window, and then as long again as the words hang there.
+  await clock.advance(4000)
+  expect(await sky.find({ type: 'Raster' })).toBeDefined()
+  await clock.advance(3000)
+  expect(await sky.find({ type: 'Raster' })).toBeUndefined()
+  await sky.unmount()
+})
+
+test('two sessions spending at once cannot spend the same gold', async ($, on) => {
+  // The other session bought the wizard hat after this one last looked.
+  const { clock } = world(on, 450, false)
+  on('command.register', () => ({ value: { command: 'wyrm' } }))
+  let looks = 0
+  let written: unknown
+  on('store.get', (_, e) => {
+    if (e.key === 'lair') return { value: { gold: 450 }, version: 1 }
+    if (e.key !== 'den') return { value: undefined, version: 0 }
+    return { value: looks++ === 0 ? {} : { owned: { wizard: 400 } }, version: 1 }
+  })
+  on('store.set', (_, e) => {
+    if (e.key === 'den') written = e.value
+    return { value: { isSet: true, version: 2 } }
+  })
+  await $.session.start(start)
+  expect((await $.command.run(say('buy santa'))).text).toMatch(/could not be bought/)
+  expect((written as { owned: object }).owned).toEqual({ wizard: 400 })
+  await clock.advance(100)
+})
+
+test('tests that pass after three failed runs win a medal, whatever was fixed between', async ($, on) => {
+  const { toasts } = world(on, 400)
+  await $.session.start(start)
+  for (let i = 0; i < 3; i++) {
+    await $.tool.call({ tool: 'Bash', command: 'npm test -- broken' })
+    await $.tool.call({ tool: 'Bash', command: 'ls' })
+  }
+  await $.tool.call({ tool: 'Bash', command: 'npm test' })
+  await $.turn.complete({ turnId: 'a', isAborted: false, durationMs: 1000, answer: 'done', reason: 'answer' })
+  expect(toasts.filter(text => /Phoenix/.test(text)).length).toBe(1)
+})
+
+test('the words over it say what it is at, and then how that went', async ($, on) => {
+  const { clock, words } = world(on, 400)
+  await $.session.start(start)
+  const ui = await $.ui.mount(band())
+  const run = $.tool.call({ tool: 'Bash', command: 'npm test -- slow' })
+  await clock.advance(5000)
+  await run
+  await clock.advance(200)
+  expect(words).toContain('running tests')
+  expect(words).toContain('running tests · 4s')
+  expect(words.at(-1)).toMatch(/^tests pass ✓ \+10$/)
+  await ui.unmount()
+})
+
+test('a quest finished before midnight is paid after it, and a lagging clock pays nothing twice', () => {
+  const late = new Date(2026, 11, 28, 0, 3).getTime()
+  const full = tallied(Object.fromEntries(Object.keys(NO_TALLY).map(deed => [deed, 99])))
+  const tallyOf = (day: string) => (day === '2026-12-27' ? full : NO_TALLY)
+  const seen = { now: late, tallyOf, streak: 0, feats: new Set<never>() }
+  for (const day of ['2026-12-27', '2026-12-20']) {
+    const { den, quests } = settle({ ...BARE, day }, NO_TALLY, seen)
+    expect([quests.length, den.day, den.done]).toEqual([3, '2026-12-28', []])
+    expect(settle(den, NO_TALLY, { ...seen, now: late - 600_000 })).toMatchObject({ quests: [], den: { day: '2026-12-28' } })
+    expect(settle(den, NO_TALLY, seen).quests).toEqual([])
+  }
+})
+
+test('a purchase the store refused is kept and saved later, and gold of other sessions counts', async ($, on) => {
+  world(on, 380, false)
+  on('command.register', () => ({ value: { command: 'wyrm' } }))
+  let isBroken = true
+  let gold = 380
+  let written: unknown
+  on('store.get', (_, e) => (e.key === 'lair' ? { value: { gold }, version: 1 } : e.key === 'den' ? { value: written, version: 1 } : { value: undefined, version: 0 }))
+  on('store.set', (_, e) => {
+    if (e.key === 'den') {
+      if (isBroken) return { deny: 'busy' }
+      written = e.value
+    }
+    return { value: { isSet: true, version: 2 } }
+  })
+  await $.session.start(start)
+  gold = 480
+  expect((await $.command.run(say('buy wizard'))).text).toMatch(/is yours/)
+  expect(written).toBeUndefined()
+  isBroken = false
+  await $.command.run(say('pet'))
+  expect(written).toMatchObject({ owned: { wizard: 400 }, hat: 'wizard' })
 })
