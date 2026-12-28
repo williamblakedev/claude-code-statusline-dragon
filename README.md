@@ -169,3 +169,7 @@ Copy `themes/amber.json` to `~/.claude/themes/` (create the folder if needed), t
 ## Licence
 
 [MIT](LICENSE)
+
+## Author
+
+Made by [William Blake](https://williamblake.dev) ([@williamblakedev](https://github.com/williamblakedev)), a software engineer in Auckland, New Zealand.
