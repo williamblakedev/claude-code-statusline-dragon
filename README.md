@@ -47,8 +47,9 @@ Needs Node, git and a terminal with 24-bit colour. Copy `statusline.js` to `~/.c
 | Claude reads or searches, with its own tools or an MCP server's | puts its nose to the ground and sniffs |
 | Claude looks something up on the web | sends a raven, which comes back with a letter |
 | `git push` goes through | hurls a fireball off the edge of the window |
+| a pull request is merged with `gh` | hurls a fireball, roars and flies across the window |
 | a tool call fails | flinches |
-| a tool call works | drops a coin on the hoard; a commit or a passing test run drops a shower |
+| a tool call works | drops a coin on the hoard; a commit, a passing test run or a pull request drops a shower |
 | a test run passes | roars, then flies across the window behind your text |
 | subagents are running | is joined by a little one for each, up to three |
 | Claude is waiting for your answer | stops and shows a `!` |
@@ -60,13 +61,15 @@ Needs Node, git and a terminal with 24-bit colour. Copy `statusline.js` to `~/.c
 
 ![The dragon at an anvil, breathing white-hot fire, waiting for a raven, hurling a push and blowing smoke rings](docs/work.png)
 
-A line of words over it says what is under way and for how long: `running tests · 42s`, `forging art.ts`, `tests pass ✓ +10`. It names a program or a file, never a command's arguments.
+A line of words over it says what is under way and for how long: `running tests · 42s`, `forging art.ts`, `tests pass ✓ +10`. It names a program it knows or a file, never a command's arguments.
 
 It chimes, roars and plays a fanfare on macOS, and chimes on Windows. `/wyrm mute` silences it.
 
 ### It grows
 
-Each tool call that works adds 1 gold to the hoard, a push adds 3, a commit 5 and a passing test run 10. The hoard is kept between sessions.
+Each tool call that works adds 1 gold to the hoard, a push adds 3, a commit or a new pull request 5, a passing test run 10 and a merged pull request 15. The hoard is kept between sessions.
+
+A crash or a power cut can leave the save unreadable, so each day it is used the dragon also keeps a copy, for a week, in `~/.claude/backups`. When the save is gone or damaged, it goes back to the newest copy and says so.
 
 ![An elder, bearded and long-horned, and an ancient with its crown and every treasure](docs/ages.png)
 

@@ -1,6 +1,6 @@
 {
   "name": "hoard-wyrm",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "A pixel-art dragon that acts out Claude's work, grows from an egg, spends its hoard on hats, and writes on the sky",
   "author": { "name": "williamblakedev" },
   "license": "MIT"

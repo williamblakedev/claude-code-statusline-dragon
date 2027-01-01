@@ -6,9 +6,10 @@ import {
 } from './den'
 import { COMET_SECONDS, FIREWORK_ROWS, FIREWORK_SECONDS, type Hat, paintFireworks, RING_SECONDS, writable } from './fx'
 import {
-  add, barsOf, BLANK, captionOf, type Chronicle, chronicleFrom, dayOf, dragonOf, EMPTY, FACES, GUESTS, hasPushed, HEAVY_AT, DROWSY_AT, hoardOf, isBreed, type Job, jobOf, join, type Lair,
+  add, barsOf, BLANK, captionOf, type Chronicle, chronicleFrom, dayOf, dragonOf, EMPTY, FACES, GUESTS, hasCommitted, hasMerged, hasOpened, hasPushed, HEAVY_AT, DROWSY_AT, hoardOf, isBreed, type Job, jobOf, join, type Lair,
   lairFrom, type Mood, moodOf, nextStageAt, NO_TALLY, noted, outcomeOf, projectOf, runawayFrom, stageOf, streakOf, sum, type Tally, tallyOf, tallyOn, TREASURES, treasuresOf, weatherOf,
 } from './lair'
+import { isSpoilt, newest, SPARE_NAMES, spareFrom, spareName } from './keep'
 import { captionCells, cellsOf, svgOf } from './pixels'
 import { paintLair } from './scene'
 
@@ -28,6 +29,8 @@ const COIN_SECONDS = 1.4
 const TEST_GOLD = 10
 const COMMIT_GOLD = 5
 const PUSH_GOLD = 3
+const OPEN_GOLD = 5
+const MERGE_GOLD = 15
 /** Most jobs are over in a blink; each is acted out for at least this long. */
 const LINGER_SECONDS = 1.4
 /** A job this long starts to burn hotter, and is white hot this much later. */
@@ -87,6 +90,9 @@ const CHRONICLE_KEY = 'chronicle'
 const BREEDS_KEY = 'breeds'
 const DEN_KEY = 'den'
 const KEPT_BREEDS = 100
+const KEPT_KEYS = [STORE_KEY, CHRONICLE_KEY, DEN_KEY, BREEDS_KEY]
+/** A save half written by another session reads as a spoilt one; it is whole again after this. */
+const SETTLE_MS = 500
 // Blits refused this many frames in a row mean the drawing is gone.
 const MAX_REFUSALS = 20
 const LIVE = new Set(['pending', 'running', 'waiting'])
@@ -291,6 +297,82 @@ const blit = async ($: EngineInterface, drawing: Drawing) => {
   if (drawing === pane) pane = undefined
 }
 
+let hasComplained = false
+/** Says once that nothing is being kept, rather than lose a hoard in silence. */
+const complain = ($: EngineInterface) => {
+  if (hasComplained) return
+  hasComplained = true
+  $.ui.toast('The wyrm cannot save its hoard. It will keep trying; what it earns now may be lost.')
+}
+
+const claudeHome = async ($: EngineInterface): Promise<string | undefined> => {
+  const own = await $.env.get('CLAUDE_CONFIG_DIR').catch(() => undefined)
+  if (own) return own
+  const home = (await $.env.get('USERPROFILE').catch(() => undefined)) ?? (await $.env.get('HOME').catch(() => undefined))
+
+  return home === undefined ? undefined : `${home}/.claude`
+}
+
+let spared = ''
+/** Copies what is kept to the day's spare, once it changed. */
+const spare = async ($: EngineInterface) => {
+  const kept: Record<string, unknown> = {}
+  for (const key of KEPT_KEYS) {
+    const value = await $.store.get(key)
+    if (value !== undefined) kept[key] = value
+  }
+  const text = JSON.stringify(kept)
+  if (text === spared || lairFrom(kept[STORE_KEY]).gold === 0) return
+  const home = await claudeHome($)
+  if (home === undefined) return
+  const at = now()
+  await $.fs.write(`${home}/backups/${spareName(new Date(at).getDay())}`, JSON.stringify({ at, kept }))
+  spared = text
+}
+
+/** Whether the store holds nothing, or cannot be read. */
+const isLost = async ($: EngineInterface): Promise<boolean> => {
+  try {
+    for (const key of KEPT_KEYS) if ((await $.store.get(key)) !== undefined) return false
+
+    return true
+  } catch {
+    return true
+  }
+}
+
+/** Puts back the newest spare when the save is gone or spoilt. A spoilt file is moved aside, never deleted. */
+const recover = async ($: EngineInterface) => {
+  if (!(await isLost($))) return
+  const home = await claudeHome($)
+  if (home === undefined) return
+  const last = newest(await Promise.all(SPARE_NAMES.map(name => $.fs.read(`${home}/backups/${name}`).then(spareFrom).catch(() => undefined))))
+
+  const folder = `${home}/plugins/store`
+  const saves = (await $.fs.list(folder).catch(() => [])).filter(({ name, kind }) => kind === 'file' && /^hoard-wyrm_[^/\\]*\.json$/.test(name)).map(({ name }) => `${folder}/${name}`)
+  const spoilt = async (paths: string[]) => {
+    const texts = await Promise.all(paths.map(path => $.fs.read(path).catch(() => undefined)))
+
+    return paths.filter((_, i) => texts[i] !== undefined && isSpoilt(texts[i]!))
+  }
+  const suspects = await spoilt(saves)
+  if (suspects.length > 0) {
+    await $.clock.sleep(SETTLE_MS)
+    const at = await $.clock.now()
+    for (const path of await spoilt(suspects)) await $.fs.rename(path, `${path}.spoilt-${at}`).catch(() => {})
+  }
+  if (!last) return
+
+  // Another session that got there first has put back as much.
+  let isBack = false
+  for (const key of KEPT_KEYS) {
+    if (last.kept[key] === undefined) continue
+    const { isSet } = await $.store.set(key, last.kept[key], { ifVersion: 0 })
+    if (key === STORE_KEY) isBack = isSet
+  }
+  if (isBack) $.ui.toast(`The wyrm's save was lost, so it went back to its copy of ${dayOf(last.at)}: ${lairFrom(last.kept[STORE_KEY]).gold} gold.`)
+}
+
 let banking: Promise<void> = Promise.resolve()
 
 /** Banks one share at a time, so the end of a session waits for a write already under way. */
@@ -301,6 +383,7 @@ const bank = ($: EngineInterface, change?: (den: Den) => Den): Promise<void> => 
     .then(() => tend($, change))
     .then(() => bankOnce($))
     .then(() => write($))
+    .then(() => spare($).catch(() => {}))
 
   return banking
 }
@@ -336,6 +419,7 @@ const tend = async ($: EngineInterface, change?: (den: Den) => Den) => {
     throw new Error('the den stayed busy')
   } catch {
     // It holds for this session, and is tried again with the next change or turn.
+    complain($)
     deeds = sum(share, deeds)
     if (change) den = change(den)
   }
@@ -381,6 +465,7 @@ const write = async ($: EngineInterface) => {
     }
     throw new Error('the history stayed busy')
   } catch {
+    complain($)
     news = join(share, news)
   }
 }
@@ -407,6 +492,7 @@ const bankOnce = async ($: EngineInterface) => {
     }
     throw new Error('the lair stayed busy')
   } catch {
+    complain($)
     saved = { ...saved, gold: saved.gold - share.gold, pets: saved.pets - share.pets, treats: saved.treats - share.treats, flights: saved.flights - share.flights }
     earned = add(earned, share)
   }
@@ -679,10 +765,13 @@ export const register: Register = on => {
     const root = await $.session.repo().then(repo => repo?.root).catch(() => undefined)
     project = root === undefined ? undefined : projectOf(root)
 
+    // It can wait a little for a save being written, which is no reason to hold up the session's other plugins for long.
+    await recover($).catch(() => {})
     try {
       saved = lairFrom(await $.store.get(STORE_KEY))
     } catch {
       // It still works for this session, only without its memory.
+      complain($)
     }
     try {
       den = denFrom(await $.store.get(DEN_KEY))
@@ -794,12 +883,17 @@ export const register: Register = on => {
         say(isTest ? 'the tests failed' : 'that stung')
       } else {
         fails = 0
-        const isSent = command !== undefined && isAnswered && hasPushed(command, ran.text ?? '')
+        const did = (how: (command: string, output: string) => boolean) => command !== undefined && isAnswered && how(command, ran.text ?? '')
+        const isSent = did(hasPushed)
+        const isOpened = did(hasOpened)
+        const isMerged = did(hasMerged)
+        // Tests and a commit in one line are both paid.
+        const isCommitted = did(hasCommitted)
         const worth = owns(den, 'scales') ? 2 : 1
-        const paid = { pass: TEST_GOLD * worth, commit: COMMIT_GOLD * worth, plain: 1 }[outcome] + (isSent ? PUSH_GOLD : 0)
+        const paid = Math.max(1, (outcome === 'pass' ? TEST_GOLD * worth : 0) + (isCommitted ? COMMIT_GOLD * worth : 0)) + (isSent ? PUSH_GOLD : 0) + (isOpened ? OPEN_GOLD : 0) + (isMerged ? MERGE_GOLD : 0)
         const by = { forge: 'edits', sniff: 'searches', run: 'runs', web: 'webs' } as const
         const deed = task.kind === 'use' || task.kind === 'call' ? undefined : by[task.kind]
-        log({ ...(deed && { [deed]: 1 }), ...(outcome === 'pass' && { passes: 1 }), ...(outcome === 'commit' && { commits: 1 }), ...(isSent && { pushes: 1 }) })
+        log({ ...(deed && { [deed]: 1 }), ...(outcome === 'pass' && { passes: 1 }), ...(isCommitted && { commits: 1 }), ...(isSent && { pushes: 1 }) }, isMerged ? ['Merged a pull request.'] : [])
 
         if (outcome === 'pass') {
           const isComeback = lostRuns >= 3
@@ -815,13 +909,26 @@ export const register: Register = on => {
           }
           say(`tests pass ✓ +${paid}`)
         }
-        if (outcome === 'commit') {
+        if (isCommitted) {
           if (new Date(now()).getHours() < 5 && !('owl' in den.medals)) feats.add('owl')
-          say(`committed ✓ +${paid}`)
+          if (outcome !== 'pass') say(`committed ✓ +${paid}`)
         }
         if (isSent) {
           cometFrom = time
           say(`pushed ↑ +${paid}`)
+        }
+        if (isOpened) say(`pull request open ↑ +${paid}`)
+        if (isMerged) {
+          // The end of the work: a fireball, a roar, and a lap of the window.
+          cometFrom = time
+          roarFrom = time
+          isTakeoffDue = true
+          if (den.bond >= WRITES_AT) message = 'merged!'
+          if (time - soundedAt > ROAR_EVERY_SECONDS) {
+            soundedAt = time
+            play($, 'roar')
+          }
+          say(`merged ✓ +${paid}`)
         }
         earn($, paid)
       }

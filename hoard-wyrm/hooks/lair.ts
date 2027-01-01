@@ -202,9 +202,17 @@ export function isSearch(tool: string): boolean {
   return MCP_READ.test(name) && !MCP_WRITE.test(name)
 }
 
-// Only where a command begins: `pip install pytest` and `git commit -m "fix npm test"` run no tests.
+/** A command line without its here-documents, comments and what it quotes: only the commands themselves. */
+export const codeOf = (command: string) =>
+  command
+    .replace(/(?<!<)<<-?\s*(["']?)([A-Za-z_]\w*)\1([^\n]*)(?:\n(?!\s*\2\s*(?:\n|$|\)))[^\n]*)*(?:\n\s*\2(?=\s*(?:\n|$|\))))?/g, ' $3')
+    .replace(/\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|(^|[\s;])#[^\n]*/g, (all, before?: string) => (all[0] === "'" || all[0] === '"' ? '""' : all[0] === '\\' ? all : (before ?? '')))
+    .trim()
+
+// Where a command begins, past what it sets: `pip install pytest` and `git commit -m "fix npm test"` run no tests.
+const BEGINS = '(?:^|[;&|({\\n]|\\b(?:then|do|else)\\s)\\s*(?:\\w+=\\S*\\s+)*'
 const TEST_RUN = new RegExp(
-  '(?:^|[;&|(\\n])\\s*(?:\\w+=\\S*\\s+)*' +
+  BEGINS +
     '(?:(?:npx|bunx|yarn|pnpm exec|poetry run|uv run|bundle exec|(?:python3?|py) -m|time|timeout \\S+)\\s+)*' +
     '(?:[^\\s;&|("\']*[\\\\/])?(?:' +
     [
@@ -224,34 +232,58 @@ const TEST_RUN = new RegExp(
     ')(?![\\w.-])',
 )
 // After any of these, the exit code can be another command's.
-const HIDES_EXIT = /[|;\n]/
+const HIDES_EXIT = /[|;\n]|(?<![&>])&(?![&>\d])/
 const FAILURES = /\b[1-9]\d* (?:tests? )?(?:failed|failing|failures?|fail|errors?)\b|\b(?:fail(?:ed|ures?)?|errors?):? [1-9]|\bBUILD FAIL/i
 // Case matters: `fail 0` is how Node says that nothing did.
 const FAILURE_MARK = /(?:^|\s)FAIL(?:ED)?\b/
 const PASSES = /\b[1-9]\d* (?:tests? )?pass(?:ed|ing)?\b|\bpass(?:ed)?:? [1-9]|\btest result: ok|\bBUILD SUCCESS|^ok\s/im
 
-const COMMIT = /(?:^|[;&|(\n])\s*git (?:-\S+ (?:(?:"[^"]*"|'[^']*'|[^\s-]\S*) )?)*commit\b/
+const GIT = `${BEGINS}git (?:-\\S+ (?:(?:"[^"]*"|'[^']*'|[^\\s-]\\S*) )?)*`
+const COMMIT = new RegExp(`${GIT}commit\\b(?![^\\n;|&]*\\s--dry-run\\b)`)
 // What git prints for a commit it made: `[main 1a2b3c4] Subject`.
 const COMMITTED = /^\[[^\]\n]+ [0-9a-f]{7,40}\] /m
+const NOT_COMMITTED = /\bnothing (?:added )?to commit\b|\bno changes added to commit\b/
+// Told to be quiet, git prints nothing for a commit it made, and still says why it made none.
+const QUIET_COMMIT = /\bcommit\b[^\n;|&]*\s(?:--quiet|-[a-zA-Z]*q[a-zA-Z]*|[12&]?>\s*\/dev\/null)(?=[\s;|&]|$)/
+const REFUSED = /^(?:error|fatal): /m
+
+export function hasCommitted(command: string, output: string): boolean {
+  const code = codeOf(command)
+  if (!COMMIT.test(code)) return false
+  if (COMMITTED.test(output)) return true
+  if (NOT_COMMITTED.test(output)) return false
+
+  return !HIDES_EXIT.test(code) || (QUIET_COMMIT.test(code) && !REFUSED.test(output))
+}
 
 export type Outcome = 'pass' | 'fail' | 'commit' | 'plain'
 
 /** How a shell command that ended without a tool error went. */
 export function outcomeOf(command: string, output: string): Outcome {
-  const text = command.trim()
-  const other = COMMIT.test(text) && COMMITTED.test(output) ? 'commit' : 'plain'
-  if (!TEST_RUN.test(text)) return other
+  const code = codeOf(command)
+  const other = hasCommitted(command, output) ? 'commit' : 'plain'
+  if (!TEST_RUN.test(code)) return other
   // Its own exit code said it passed, whatever words it printed.
-  if (!HIDES_EXIT.test(text)) return 'pass'
+  if (!HIDES_EXIT.test(code)) return 'pass'
   if (FAILURES.test(output) || FAILURE_MARK.test(output)) return 'fail'
 
   return PASSES.test(output) ? 'pass' : other
 }
 
 /** A push that sent something; what git says of it may be cut off by a pipe. */
-const PUSH = /(?:^|[;&|(\n])\s*git (?:-\S+ (?:(?:"[^"]*"|'[^']*'|[^\s-]\S*) )?)*push\b/
-export const isPush = (command: string) => PUSH.test(command.trim()) && !/\bpush\b[^;&|\n]*\s(?:--dry-run|-n)\b/.test(command)
+const PUSH = new RegExp(`${GIT}push\\b(?![^;&|\\n]*\\s(?:--dry-run|-n)\\b)`)
+export const isPush = (command: string) => PUSH.test(codeOf(command))
 export const hasPushed = (command: string, output: string) => isPush(command) && !/Everything up-to-date|\[rejected\]|^error:|^fatal:/m.test(output)
+
+const OPENS = new RegExp(`${BEGINS}gh pr create\\b(?![^;&|\\n]*\\s--dry-run\\b)`)
+/** A pull request opened: GitHub's tool prints its address. */
+export const hasOpened = (command: string, output: string) => OPENS.test(codeOf(command)) && /\/pull\/\d+/.test(output) && !/\bpull request .*already exists/.test(output)
+
+const MERGES = new RegExp(`${BEGINS}gh pr merge\\b(?![^;&|\\n]*\\s--(?:auto|disable-auto)\\b)`)
+/** A pull request merged: GitHub's tool says nothing of it outside a terminal, and says why when it was not. */
+export const hasMerged = (command: string, output: string) => MERGES.test(codeOf(command)) && !/\bnot mergeable\b|\bGraphQL: |\bfailed to merge\b|\bno pull requests found\b|^HTTP [45]\d\d/im.test(output)
+
+const BUILDS = new RegExp(`${BEGINS}(?:npx )?(?:[^\\s;&|("']*[\\\\/])?(?:(?:npm|pnpm|yarn|bun)(?: run)? build|(?:next|vite|cargo|go|dotnet|docker) build|(?:gradle|gradlew|mvn|mvnw)(?:\\.bat|\\.cmd)? (?:[^\\s;&|]+ )*(?:build|assemble|package))\\b`)
 
 /** How the dragon helps: nose down, a raven sent, fire on an anvil, fire at large, a call, or a puff. */
 export type JobKind = 'sniff' | 'web' | 'forge' | 'run' | 'call' | 'use'
@@ -260,25 +292,45 @@ export type Job = { kind: JobKind; says: string }
 const fileOf = (path: unknown) => (typeof path === 'string' ? (path.split(/[\\/]/).filter(Boolean).at(-1) ?? '') : '')
 const PROGRAM = /^[\w.+-]{1,24}$/
 const NO_PROGRAM = /^(?:cd|export|source|set|\.\s|#|\w+=)/
+const names = (words: string) => new Set(words.split(' '))
+/** Programs it knows by name. Only these are named from inside a longer line, so a wrong guess at its quoting can show nothing else. */
+const KNOWN = names(
+  'adb ansible aws az bash bun bunx bundle cargo claude cmake code composer conda convert curl deno docker dotnet esbuild eslint ffmpeg ffprobe fd find flutter gcc gcloud gh git go godot gradle gradlew helm identify ' +
+    'java javac jq kubectl lighthouse make magick mvn mvnw mypy next nmap node npm npx openssl perl php pip pip3 playwright pnpm poetry powershell powershell.exe prettier psql pwsh py python python3 rails rake redis-cli rg rojo rsync ' +
+    'ruby ruff rustc schtasks scp sqlite3 ssh svelte-check swift tailscale tar terraform tsc tsx unzip uv uvx vercel vite vitest vlt wget winget wrangler wsl yarn zip',
+)
+/** Named only when a line has nothing better: they hand text to the rest. */
+const SMALL = names('awk cat chmod cmp cp cut date diff du echo file grep head kill ls mkdir mv ping printf pwd rm sed sleep sort stat tail tasklist tee touch tr wc which xargs')
+const CMDLET = /^(?:Add|Clear|Compress|ConvertFrom|ConvertTo|Copy|Expand|Export|Format|Get|Import|Invoke|Measure|Move|New|Out|Read|Register|Remove|Rename|Resolve|Restart|Select|Set|Sort|Start|Stop|Test|Unregister|Update|Wait|Write)-[A-Z][A-Za-z]{2,24}$/
+const LEADS = /^(?:(?:\w+=\S*|if|then|do|else|while|until|time|env|sudo|nohup|exec|!|timeout\s+(?:-\S+\s+)*\S+)\s+)+/
 /**
  * The program a command line comes down to, past the folder it moves to and what it sets; never its arguments.
- * This is no shell, so whatever it cannot surely split is only `a command`: a guess could show a secret.
+ * This is no shell, so whatever it does not know is only `a command`: a guess could show a secret.
  */
 export function programOf(command: string): string {
+  const words = codeOf(command)
+    .split(/&&|\|\||[;\n|&(){}`]/)
+    .map(part => fileOf(part.trim().replace(LEADS, '').split(/\s/)[0]))
+  const word = words.find(word => KNOWN.has(word) || CMDLET.test(word))
+  if (word !== undefined) return word.replace(/\.exe$/, '')
+
+  // One it does not know, but the line begins with it in plain sight.
   const line = command.trim()
   const first = line.split(/[\s;&|]/)[0] ?? ''
-  if (/^[\w./+-]+$/.test(first) && !NO_PROGRAM.test(line)) return PROGRAM.test(fileOf(first)) ? fileOf(first) : 'a command'
-  if (/[`\\(]|<</.test(line)) return 'a command'
+  if (/^[\w./+-]+$/.test(first) && !NO_PROGRAM.test(line) && PROGRAM.test(fileOf(first))) return fileOf(first)
 
-  const bare = line.replace(/"[^"]*"|'[^']*'/g, '""')
-  if (/["']/.test(bare.replaceAll('""', ''))) return 'a command'
-  const step = bare
-    .split(/&&|\|\||[;\n|&]/)
-    .map(part => part.trim().replace(/^(?:\w+=\S*\s+)+/, ''))
-    .find(part => part !== '' && !NO_PROGRAM.test(part))
-  const word = fileOf(step?.split(/\s/)[0])
+  return words.find(word => SMALL.has(word)) ?? 'a command'
+}
 
-  return PROGRAM.test(word) ? word : 'a command'
+const saysOf = (command: string): string => {
+  const code = codeOf(command)
+  if (TEST_RUN.test(code)) return 'running tests'
+  if (MERGES.test(code)) return 'merging'
+  if (OPENS.test(code)) return 'opening a pull request'
+  if (PUSH.test(code)) return 'pushing'
+  if (COMMIT.test(code)) return 'committing'
+
+  return BUILDS.test(code) ? 'building' : `running ${programOf(command)}`
 }
 
 export function jobOf(tool: string, input: Readonly<Record<string, unknown>>): Job {
@@ -300,10 +352,7 @@ export function jobOf(tool: string, input: Readonly<Record<string, unknown>>): J
       return { kind: 'call', says: 'calling a little one' }
     case 'Bash':
     case 'PowerShell': {
-      const command = typeof input.command === 'string' ? input.command.trim() : ''
-      const says = TEST_RUN.test(command) ? 'running tests' : isPush(command) ? 'pushing' : COMMIT.test(command) ? 'committing' : `running ${programOf(command)}`
-
-      return { kind: 'run', says }
+      return { kind: 'run', says: saysOf(typeof input.command === 'string' ? input.command : '') }
     }
   }
   if (isSearch(tool)) return { kind: 'sniff', says: tool.startsWith('mcp__') ? 'asking around' : 'on the scent' }

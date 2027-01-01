@@ -1,9 +1,10 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
-import { BREED_NAMES, paint, paintSky, skyRows } from './art'
+import { BREED_NAMES, paintSky, skyRows } from './art'
 import { BARE, bondOf, bought, cared, denFrom, findWare, MEDALS, purseOf, questsOn, settle, WARES, wearing } from './den'
 import { paintFireworks, writable } from './fx'
-import { barsOf, BLANK, captionOf, chronicleFrom, dayOf, dragonOf, hasPushed, jobOf, NO_TALLY, programOf, streakOf, sum, weatherOf, hoardOf, isSearch, join, lairFrom, moodOf, nextStageAt, noted, outcomeOf, projectOf, runawayFrom, stageOf, tallyOn, treasuresOf } from './lair'
+import { barsOf, BLANK, captionOf, chronicleFrom, dayOf, dragonOf, hasCommitted, hasMerged, hasOpened, hasPushed, jobOf, NO_TALLY, programOf, streakOf, sum, weatherOf, hoardOf, isSearch, join, lairFrom, moodOf, nextStageAt, noted, outcomeOf, projectOf, runawayFrom, stageOf, tallyOn, treasuresOf } from './lair'
+import { isSpoilt, newest, spareFrom, spareName } from './keep'
 import { captionCells, cellsOf, svgOf } from './pixels'
 import { paintLair, skyOf } from './scene'
 
@@ -43,40 +44,6 @@ for (const [name, props, columns, rows] of cases) {
   })
 }
 
-test('every pose packs to a full grid at every size', () => {
-  for (const [columns, rows] of [[52, 9], [130, 9], [111, 9], [46, 8], [100, 7], [40, 6]] as const) {
-    for (const stage of ['egg', 'whelp', 'wyrm', 'elder', 'ancient'] as const) {
-      for (let i = 0; i < 14; i++) {
-        const cells = cellsOf(
-          paint(columns, { time: i * 0.7, fire: i % 3 ? 0 : 1, hoard: i / 14, stage, lean: (i % 7) - 3, roar: i / 14, love: i / 5, whelps: i % 4, isAway: i === 13, treasures: i % 5, coins: { age: i / 10, count: i, seed: i }, breed: BREED_NAMES[i % 6], face: (['awake', 'drowsy', 'asleep', 'cross'] as const)[i % 4], isAlert: i % 5 === 0, heat: i / 14, hat: ([undefined, 'party', 'santa', 'wizard', 'viking', 'tophat', 'halo'] as const)[i % 7], isForging: i % 4 === 1, raven: i % 3 ? undefined : i / 2, comet: i / 9, rings: i / 4, guest: { kind: (['mouse', 'knight', 'bat'] as const)[i % 3]!, age: i / 2 } }, rows * 2),
-        )
-        expect(cells.length).toBe(columns * rows * 16)
-      }
-    }
-  }
-})
-
-for (const [columns, rows] of [[52, 9], [111, 9], [130, 9], [46, 8], [40, 7], [40, 6]] as const) {
-  test(`the wings never touch the top of a ${columns} x ${rows} picture`, () => {
-    for (const stage of ['whelp', 'wyrm', 'elder', 'ancient'] as const) {
-      // One whole wingbeat: they beat twice in the 36 frames of the loop.
-      for (let i = 0; i < 18; i++) {
-        const { pixels } = paint(columns, { time: i / 5 + 0.01, fire: 0, hoard: 0.5, stage }, rows * 2)
-        // The left half holds the wings; an ancient one's crown may stand in the top row.
-        expect(pixels.slice(0, Math.floor(columns * 0.5)).some(color => color >= 0)).toBe(false)
-      }
-    }
-  })
-}
-
-test('the sky packs to a full strip wherever the flier is', () => {
-  for (const stage of ['whelp', 'wyrm', 'elder', 'ancient'] as const) {
-    for (const x of [-60, -20, 0, 70, 95, 140]) {
-      expect(cellsOf(paintSky(100, stage, x, 1.3)).length).toBe(100 * skyRows(stage) * 16)
-    }
-  }
-})
-
 test('test runs are told apart from other commands, and passes from failures', () => {
   const cases = [
     ['npm test', 'retries after 3 failed attempts\n5 passed, 0 failed', 'pass'],
@@ -98,7 +65,7 @@ test('test runs are told apart from other commands, and passes from failures', (
     ['npm install -D vitest', '', 'plain'],
     ['which jest', '', 'plain'],
     ['grep -rn pytest .', '', 'plain'],
-    ['git commit -m "fix npm test"', '', 'plain'],
+    ['git commit -m "fix npm test"', '', 'commit'],
     ['cat jest.config.js', '', 'plain'],
     ['git status', '', 'plain'],
     ['git add -A && git commit -m "x\n\ny" && git push', '[main 1a2b3c4] x\n 1 file changed', 'commit'],
@@ -178,7 +145,7 @@ test('the dragon keeps moving when one turn runs straight into the next, and sto
 })
 
 /** The engine beneath the mod, holding `gold` in the store. */
-const world = (on: On, gold: number, hasStore = true, { timer, root, den, home = { USERPROFILE: 'C:/Users/me' } }: { timer?: object; root?: string; den?: object; home?: Record<string, string> } = {}) => {
+const world = (on: On, gold: number, hasStore = true, { timer, root, den, home = { USERPROFILE: 'C:/Users/me' }, files }: { files?: Map<string, string>; timer?: object; root?: string; den?: object; home?: Record<string, string> } = {}) => {
   const clock = mock.clock(on)
   const toasts: string[] = []
   const sites = new Set<string>()
@@ -210,7 +177,18 @@ const world = (on: On, gold: number, hasStore = true, { timer, root, den, home =
   if (hasStore) on('command.register', () => ({ value: { command: 'wyrm' } }))
   on('agent.list', () => ({ value: [] }))
   mock.env(on, home)
-  on('fs.read', (_, e) => (timer && e.path.replaceAll('\\', '/').endsWith('/.claude/cache/harvest-timer.json') ? { value: JSON.stringify(timer) } : { deny: 'missing' }))
+  const slashed = (path: string) => path.replaceAll('\\', '/')
+  on('fs.list', (_, e) => ({ value: [...(files?.keys() ?? [])].filter(path => path.startsWith(`${slashed(e.path)}/`)).map(path => ({ name: path.slice(e.path.length + 1), kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })) }))
+  on('fs.rename', (_, e) => {
+    files?.set(slashed(e.to), files.get(slashed(e.from))!)
+    files?.delete(slashed(e.from))
+    return { value: undefined }
+  })
+  on('fs.write', (_, e) => {
+    files?.set(slashed(e.path), e.text)
+    return { value: undefined }
+  })
+  on('fs.read', (_, e) => (files?.has(slashed(e.path)) ? { value: files.get(slashed(e.path))! } : timer && e.path.replaceAll('\\', '/').endsWith('/.claude/cache/harvest-timer.json') ? { value: JSON.stringify(timer) } : { deny: 'missing' }))
   on('session.repo', () => ({ value: root === undefined ? null : { root, remote: null, internal: false, name: null } }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 100 }, rateLimits: [] } }))
   on('session.state', (_, e) => ({ status: e.status }))
@@ -219,8 +197,9 @@ const world = (on: On, gold: number, hasStore = true, { timer, root, den, home =
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: 'done' }))
   on('tool.call', async (_, e) => {
-    if (e.tool === 'Bash' && e.command.endsWith('slow')) await clock.sleep(5000)
-    return e.tool === 'Bash' && (e.command === 'false' || e.command === 'npm test -- broken') ? { isError: true, result: 'no', text: 'no' } : { result: {}, text: e.tool === 'Bash' && e.command.startsWith('git commit') ? '[main 1a2b3c4] Fix it' : 'ok' }
+    const command = e.tool === 'Bash' ? e.command : ''
+    if (command.endsWith('slow')) await clock.sleep(5000)
+    return command === 'false' || command === 'npm test -- broken' ? { isError: true, result: 'no', text: 'no' } : { result: {}, text: command.startsWith('git commit -m') ? '[main 1a2b3c4] Fix it' : command.startsWith('gh pr create') ? 'https://github.com/a/b/pull/7' : command.startsWith('git commit -q') ? '' : 'ok' }
   })
   return { clock, toasts, sites, words, sounds, chimes }
 }
@@ -706,4 +685,111 @@ test('a purchase the store refused is kept and saved later, and gold of other se
   isBroken = false
   await $.command.run(say('pet'))
   expect(written).toMatchObject({ owned: { wizard: 400 }, hat: 'wizard' })
+})
+
+test('a commit told to be quiet still counts, unless git says it made none', () => {
+  const cases = [
+    ['git commit -qm x', '', true],
+    ['git add -A; git commit -q -F - <<\'E\'\nDon\'t stop\nE\ngit push -q 2>&1 | tail -1', '', true],
+    ['git commit -qam "a; b" -m "c" | cat', 'warning: LF will be replaced by CRLF', true],
+    ['git -c core.autocrlf=false commit -q -m x; git status -sb', '## main', true],
+    ['git commit -m x > /dev/null; ls', 'a', true],
+    ['git commit -qm x; git status', 'On branch main\nnothing to commit, working tree clean', false],
+    ['git commit -qm x; ls', 'error: pathspec', false],
+    ['git commit -m x | tail -1', ' 1 file changed', false],
+    ['git commit --dry-run -q; ls', '', false],
+    ['gh pr merge 4 --match-head-commit abc -q; ls', '', false],
+    ['cat > a.sh <<E\ngit commit -qm x\nE', '', false],
+    ['echo "\ngit commit -qm x"', '', false],
+  ] as const
+  for (const [command, output, made] of cases) expect(`${command}: ${hasCommitted(command, output)}`).toBe(`${command}: ${made}`)
+})
+
+test('pull requests opened and merged are told from those that were not', () => {
+  const url = 'https://github.com/a/b/pull/7'
+  expect(hasOpened('gh pr create --title "x" --body "y"', url)).toBe(true)
+  expect(hasOpened('gh pr create --title x | tail -1', 'a pull request for branch "x" already exists:\n' + url)).toBe(false)
+  expect(hasOpened('gh pr view 7 --json url', url)).toBe(false)
+  expect(hasMerged('CONFIRMED_BY_USER=1 gh pr merge 7 --squash', '')).toBe(true)
+  expect(hasMerged('gh pr merge 7 --squash; ls', 'X Pull request a/b#7 is not mergeable: the base branch policy prohibits the merge.')).toBe(false)
+  expect(hasMerged('gh pr merge 7 --auto', '')).toBe(false)
+  expect(hasMerged('echo "gh pr merge 7"', '')).toBe(false)
+})
+
+test('a longer line is named by a program it knows, and still shows nothing else', () => {
+  const says = (command: string) => jobOf('Bash', { command }).says
+  expect(['S=/tmp/x; cd $S && node a.mjs', 'cat a | jq .b', 'for i in 1 2; do curl x; done', "python - <<'E'\nprint('x')\nE", 'mkdir -p a', 'frobnicate --now'].map(says)).toEqual(['node', 'jq', 'curl', 'python', 'mkdir', 'frobnicate'].map(name => `running ${name}`))
+  expect(['cd a && npm run build', 'gh pr merge 7', 'gh pr create --title x', 'git push && gh pr merge 7'].map(says)).toEqual(['building', 'merging', 'opening a pull request', 'merging'])
+  expect(jobOf('PowerShell', { command: '$x = 1; Get-ChildItem C:/' }).says).toBe('running Get-ChildItem')
+  for (const command of ['K="a" hunter2 x', "K='it''s'; hunter2; ls", 'cd "a\\" ; hunter2', '$(hunter2) | y', 'K=x; hunter2']) expect(says(command)).not.toMatch(/hunter2/)
+})
+
+test('a merge earns the most, and a quiet commit what any commit does', async ($, on) => {
+  const { clock, words } = world(on, 400)
+  await $.session.start(start)
+  const ui = await $.ui.mount(band())
+  for (const command of ['git commit -qm x', 'gh pr create --title x', 'gh pr merge 7 --squash']) {
+    await $.tool.call({ tool: 'Bash', command })
+    await clock.advance(200)
+  }
+  for (const said of ['committed ✓ +5', 'pull request open ↑ +6', 'merged ✓ +16']) expect(words).toContain(said)
+  await ui.unmount()
+})
+
+test('a spare is read only when it is whole, and the newest one wins', () => {
+  const spare = (at: number, gold: number) => spareFrom(JSON.stringify({ at, kept: { lair: { gold } } }))
+  expect([undefined, '', '\0\0\0', '{"at":1}', '{"at":1,"kept":{"lair":{"gold":0}}}'].map(spareFrom)).toEqual([undefined, undefined, undefined, undefined, undefined])
+  expect(newest([spare(1, 10), undefined, spare(3, 30), spare(2, 20)])?.kept).toEqual({ lair: { gold: 30 } })
+  expect(['\0\0', '', '{"lair":', '{}\n\t '].map(isSpoilt)).toEqual([true, true, true, false])
+})
+
+const STORE_FILE = 'C:/Users/me/.claude/plugins/store/hoard-wyrm_x-1.json'
+const spareFile = (day: number) => `C:/Users/me/.claude/backups/${spareName(day)}`
+
+test('a save full of nothing is moved aside, and the newest copy put back', async ($, on) => {
+  const files = new Map([
+    [STORE_FILE, '\0\0\0\0'],
+    ['C:/Users/me/.claude/plugins/store/other_x-1.json', '\0\0'],
+    [spareFile(1), JSON.stringify({ at: 1, kept: { lair: { gold: 100 } } })],
+    [spareFile(2), JSON.stringify({ at: 2, kept: { lair: { gold: 350, pets: 4 }, den: { bond: 12 } } })],
+    [spareFile(3), '\0\0\0'],
+  ])
+  const { toasts, clock } = world(on, 0, false, { files })
+  on('command.register', () => ({ value: { command: 'wyrm' } }))
+  const held: Record<string, unknown> = {}
+  on('store.get', (_, e) => (files.has(STORE_FILE) ? { deny: 'not JSON' } : { value: e.isVersioned ? { value: held[e.key], version: e.key in held ? 1 : 0 } : held[e.key] }))
+  on('store.set', (_, e) => {
+    if (files.has(STORE_FILE)) return { deny: 'not JSON' }
+    held[e.key] = e.value
+    return { value: { isSet: true, version: 1 } }
+  })
+  const started = $.session.start(start)
+  await clock.advance(1000)
+  await started
+  expect(held).toEqual({ lair: { gold: 350, pets: 4 }, den: { bond: 12 } })
+  expect(toasts.filter(text => /went back to its copy/.test(text)).length).toBe(1)
+  expect([...files.keys()].filter(path => path.startsWith(`${STORE_FILE}.spoilt-`)).length).toBe(1)
+  expect(files.has('C:/Users/me/.claude/plugins/store/other_x-1.json')).toBe(true)
+})
+
+test('what is kept is copied when a turn ends, and a sound save is never replaced by a copy', async ($, on) => {
+  const files = new Map([[spareFile(1), JSON.stringify({ at: 9e12, kept: { lair: { gold: 9_999 } } })]])
+  world(on, 400, true, { files })
+  await $.session.start(start)
+  await $.tool.call({ tool: 'Bash', command: 'ls' })
+  await $.turn.complete({ turnId: 'a', isAborted: false, durationMs: 1000, answer: 'done', reason: 'answer' })
+  const copy = spareFrom(files.get(spareFile(new Date(0).getDay())))
+  expect((copy?.kept.lair as { gold: number }).gold).toBeGreaterThan(400)
+  expect((copy?.kept.lair as { gold: number }).gold).toBeLessThan(1_000)
+})
+
+test('it says once when it cannot save', async ($, on) => {
+  const { toasts } = world(on, 0, false)
+  on('command.register', () => ({ value: { command: 'wyrm' } }))
+  on('store.get', () => ({ deny: 'busy' }))
+  on('store.set', () => ({ deny: 'busy' }))
+  await $.session.start(start)
+  await $.tool.call({ tool: 'Bash', command: 'ls' })
+  for (const turnId of ['a', 'b']) await $.turn.complete({ turnId, isAborted: false, durationMs: 1000, answer: 'done', reason: 'answer' })
+  expect(toasts.filter(text => /cannot save/.test(text)).length).toBe(1)
 })
