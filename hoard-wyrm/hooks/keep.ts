@@ -24,7 +24,9 @@ export function spareFrom(text: unknown): Spare | undefined {
   }
 }
 
-export const newest = (spares: readonly (Spare | undefined)[]) => spares.reduce((best, spare) => (spare && (!best || spare.at > best.at) ? spare : best), undefined)
+export const goldOf = (kept: Record<string, unknown>) => lairFrom(kept.lair).gold
+/** The copy that holds the most: all it ever earned only grows, so that is the latest sound one. */
+export const fullest = (spares: readonly (Spare | undefined)[]) => spares.reduce((best, spare) => (spare && (!best || goldOf(spare.kept) > goldOf(best.kept)) ? spare : best), undefined)
 
 /** Whether a save is past reading, as one full of nothing is; an empty one too. */
 export function isSpoilt(text: string): boolean {

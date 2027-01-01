@@ -202,15 +202,24 @@ export function isSearch(tool: string): boolean {
   return MCP_READ.test(name) && !MCP_WRITE.test(name)
 }
 
-/** A command line without its here-documents, comments and what it quotes: only the commands themselves. */
-export const codeOf = (command: string) =>
+const stripped = (command: string) =>
   command
-    .replace(/(?<!<)<<-?\s*(["']?)([A-Za-z_]\w*)\1([^\n]*)(?:\n(?!\s*\2\s*(?:\n|$|\)))[^\n]*)*(?:\n\s*\2(?=\s*(?:\n|$|\))))?/g, ' $3')
+    .replace(/\$\(\([^\n]*?\)\)/g, '0')
+    .replace(/@'\r?\n[\s\S]*?\n'@|@"\r?\n[\s\S]*?\n"@/g, '""')
+    .replace(/(?<!<)<<-?[ \t]*(["']?)([A-Za-z_]\w*)\1([^\n]*)(?:\n(?![ \t]*\2[ \t\r]*(?:\n|$|\)))[^\n]*)*(?:\n[ \t]*\2(?=[ \t\r]*(?:\n|$|\))))?/g, ' $3')
     .replace(/\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|(^|[\s;])#[^\n]*/g, (all, before?: string) => (all[0] === "'" || all[0] === '"' ? '""' : all[0] === '\\' ? all : (before ?? '')))
     .trim()
+let latest = { command: '', code: '' }
+/** A command line without its here-documents, comments and what it quotes: only the commands themselves. */
+export const codeOf = (command: string) => {
+  // Each call asks this of one command several times.
+  if (latest.command !== command) latest = { command, code: stripped(command) }
+
+  return latest.code
+}
 
 // Where a command begins, past what it sets: `pip install pytest` and `git commit -m "fix npm test"` run no tests.
-const BEGINS = '(?:^|[;&|({\\n]|\\b(?:then|do|else)\\s)\\s*(?:\\w+=\\S*\\s+)*'
+const BEGINS = '(?:^|[;&|({\\n]|\\b(?:then|do|else)[ \\t])[ \\t]*(?:\\w+=\\S*[ \\t]+)*'
 const TEST_RUN = new RegExp(
   BEGINS +
     '(?:(?:npx|bunx|yarn|pnpm exec|poetry run|uv run|bundle exec|(?:python3?|py) -m|time|timeout \\S+)\\s+)*' +
@@ -238,14 +247,14 @@ const FAILURES = /\b[1-9]\d* (?:tests? )?(?:failed|failing|failures?|fail|errors
 const FAILURE_MARK = /(?:^|\s)FAIL(?:ED)?\b/
 const PASSES = /\b[1-9]\d* (?:tests? )?pass(?:ed|ing)?\b|\bpass(?:ed)?:? [1-9]|\btest result: ok|\bBUILD SUCCESS|^ok\s/im
 
-const GIT = `${BEGINS}git (?:-\\S+ (?:(?:"[^"]*"|'[^']*'|[^\\s-]\\S*) )?)*`
+const GIT = `${BEGINS}git (?:-\\S+ (?:[^\\s-]\\S* )?)*`
 const COMMIT = new RegExp(`${GIT}commit\\b(?![^\\n;|&]*\\s--dry-run\\b)`)
 // What git prints for a commit it made: `[main 1a2b3c4] Subject`.
 const COMMITTED = /^\[[^\]\n]+ [0-9a-f]{7,40}\] /m
 const NOT_COMMITTED = /\bnothing (?:added )?to commit\b|\bno changes added to commit\b/
 // Told to be quiet, git prints nothing for a commit it made, and still says why it made none.
 const QUIET_COMMIT = /\bcommit\b[^\n;|&]*\s(?:--quiet|-[a-zA-Z]*q[a-zA-Z]*|[12&]?>\s*\/dev\/null)(?=[\s;|&]|$)/
-const REFUSED = /^(?:error|fatal): /m
+const REFUSED = /^(?:error|fatal): |\bhooks? (?:\S+ )?(?:exited|failed)\b|\bscript failed\b/m
 
 export function hasCommitted(command: string, output: string): boolean {
   const code = codeOf(command)
@@ -279,9 +288,9 @@ const OPENS = new RegExp(`${BEGINS}gh pr create\\b(?![^;&|\\n]*\\s--dry-run\\b)`
 /** A pull request opened: GitHub's tool prints its address. */
 export const hasOpened = (command: string, output: string) => OPENS.test(codeOf(command)) && /\/pull\/\d+/.test(output) && !/\bpull request .*already exists/.test(output)
 
-const MERGES = new RegExp(`${BEGINS}gh pr merge\\b(?![^;&|\\n]*\\s--(?:auto|disable-auto)\\b)`)
+const MERGES = new RegExp(`${BEGINS}gh pr merge\\b(?![^;&|\\n]*\\s(?:--(?:auto|disable-auto|help)|-h)\\b)`)
 /** A pull request merged: GitHub's tool says nothing of it outside a terminal, and says why when it was not. */
-export const hasMerged = (command: string, output: string) => MERGES.test(codeOf(command)) && !/\bnot mergeable\b|\bGraphQL: |\bfailed to merge\b|\bno pull requests found\b|^HTTP [45]\d\d/im.test(output)
+export const hasMerged = (command: string, output: string) => MERGES.test(codeOf(command)) && !/\bnot mergeable\b|\balready merged\b|\brequired when not running interactively\b|^unknown (?:flag|shorthand|command)|^accepts at most|^error connecting to|\bgh auth login\b|\bGraphQL: |\bfailed to merge\b|\bno pull requests found\b|^HTTP [45]\d\d/im.test(output)
 
 const BUILDS = new RegExp(`${BEGINS}(?:npx )?(?:[^\\s;&|("']*[\\\\/])?(?:(?:npm|pnpm|yarn|bun)(?: run)? build|(?:next|vite|cargo|go|dotnet|docker) build|(?:gradle|gradlew|mvn|mvnw)(?:\\.bat|\\.cmd)? (?:[^\\s;&|]+ )*(?:build|assemble|package))\\b`)
 

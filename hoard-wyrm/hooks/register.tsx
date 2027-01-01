@@ -9,7 +9,7 @@ import {
   add, barsOf, BLANK, captionOf, type Chronicle, chronicleFrom, dayOf, dragonOf, EMPTY, FACES, GUESTS, hasCommitted, hasMerged, hasOpened, hasPushed, HEAVY_AT, DROWSY_AT, hoardOf, isBreed, type Job, jobOf, join, type Lair,
   lairFrom, type Mood, moodOf, nextStageAt, NO_TALLY, noted, outcomeOf, projectOf, runawayFrom, stageOf, streakOf, sum, type Tally, tallyOf, tallyOn, TREASURES, treasuresOf, weatherOf,
 } from './lair'
-import { isSpoilt, newest, SPARE_NAMES, spareFrom, spareName } from './keep'
+import { fullest, goldOf, isSpoilt, type Spare, SPARE_NAMES, spareFrom, spareName } from './keep'
 import { captionCells, cellsOf, svgOf } from './pixels'
 import { paintLair } from './scene'
 
@@ -313,6 +313,9 @@ const claudeHome = async ($: EngineInterface): Promise<string | undefined> => {
   return home === undefined ? undefined : `${home}/.claude`
 }
 
+const bestSpare = async ($: EngineInterface, home: string): Promise<Spare | undefined> =>
+  fullest(await Promise.all(SPARE_NAMES.map(name => $.fs.read(`${home}/backups/${name}`).then(spareFrom).catch(() => undefined))))
+
 let spared = ''
 /** Copies what is kept to the day's spare, once it changed. */
 const spare = async ($: EngineInterface) => {
@@ -322,32 +325,18 @@ const spare = async ($: EngineInterface) => {
     if (value !== undefined) kept[key] = value
   }
   const text = JSON.stringify(kept)
-  if (text === spared || lairFrom(kept[STORE_KEY]).gold === 0) return
   const home = await claudeHome($)
-  if (home === undefined) return
+  if (text === spared || goldOf(kept) === 0 || home === undefined) return
+  // A save with less than a copy lost something: the copy is what brings it back, so it stays.
+  const best = await bestSpare($, home)
+  if (best && goldOf(best.kept) > goldOf(kept)) return
   const at = now()
   await $.fs.write(`${home}/backups/${spareName(new Date(at).getDay())}`, JSON.stringify({ at, kept }))
   spared = text
 }
 
-/** Whether the store holds nothing, or cannot be read. */
-const isLost = async ($: EngineInterface): Promise<boolean> => {
-  try {
-    for (const key of KEPT_KEYS) if ((await $.store.get(key)) !== undefined) return false
-
-    return true
-  } catch {
-    return true
-  }
-}
-
-/** Puts back the newest spare when the save is gone or spoilt. A spoilt file is moved aside, never deleted. */
-const recover = async ($: EngineInterface) => {
-  if (!(await isLost($))) return
-  const home = await claudeHome($)
-  if (home === undefined) return
-  const last = newest(await Promise.all(SPARE_NAMES.map(name => $.fs.read(`${home}/backups/${name}`).then(spareFrom).catch(() => undefined))))
-
+/** Moves a save that cannot be read aside, never deleting it, or nothing could be saved again. */
+const setAside = async ($: EngineInterface, home: string) => {
   const folder = `${home}/plugins/store`
   const saves = (await $.fs.list(folder).catch(() => [])).filter(({ name, kind }) => kind === 'file' && /^hoard-wyrm_[^/\\]*\.json$/.test(name)).map(({ name }) => `${folder}/${name}`)
   const spoilt = async (paths: string[]) => {
@@ -356,21 +345,37 @@ const recover = async ($: EngineInterface) => {
     return paths.filter((_, i) => texts[i] !== undefined && isSpoilt(texts[i]!))
   }
   const suspects = await spoilt(saves)
-  if (suspects.length > 0) {
-    await $.clock.sleep(SETTLE_MS)
-    const at = await $.clock.now()
-    for (const path of await spoilt(suspects)) await $.fs.rename(path, `${path}.spoilt-${at}`).catch(() => {})
-  }
-  if (!last) return
+  if (suspects.length === 0) return
+  await $.clock.sleep(SETTLE_MS)
+  const at = await $.clock.now()
+  for (const path of await spoilt(suspects)) await $.fs.rename(path, `${path}.spoilt-${at}`).catch(() => {})
+}
 
-  // Another session that got there first has put back as much.
-  let isBack = false
-  for (const key of KEPT_KEYS) {
-    if (last.kept[key] === undefined) continue
-    const { isSet } = await $.store.set(key, last.kept[key], { ifVersion: 0 })
-    if (key === STORE_KEY) isBack = isSet
+/** Puts back the fullest copy when the save is gone, spoilt or holds less, and adds what was earned since. */
+const recover = async ($: EngineInterface) => {
+  const home = await claudeHome($)
+  if (home === undefined) return
+  if ((await $.store.get(STORE_KEY).catch(() => undefined)) === undefined) await setAside($, home)
+  const best = await bestSpare($, home)
+  if (!best) return
+
+  for (let tries = 0; tries < 8; tries++) {
+    try {
+      const held = await $.store.get(STORE_KEY, { isVersioned: true })
+      const now = lairFrom(held.value)
+      if (now.gold >= goldOf(best.kept)) return
+      // The gold goes last: until it is back, the save still holds less, and the next session tries again.
+      for (const key of KEPT_KEYS) if (key !== STORE_KEY && best.kept[key] !== undefined) await $.store.set(key, best.kept[key])
+      const { isSet } = await $.store.set(STORE_KEY, add(lairFrom(best.kept[STORE_KEY]), now), { ifVersion: held.version })
+      if (!isSet) continue
+      $.ui.toast(`The wyrm's save was lost, so it went back to its copy of ${dayOf(best.at)}: ${goldOf(best.kept)} gold.`)
+
+      return
+    } catch {
+      await $.clock.sleep(SETTLE_MS / 2)
+    }
   }
-  if (isBack) $.ui.toast(`The wyrm's save was lost, so it went back to its copy of ${dayOf(last.at)}: ${lairFrom(last.kept[STORE_KEY]).gold} gold.`)
+  complain($)
 }
 
 let banking: Promise<void> = Promise.resolve()
@@ -765,7 +770,6 @@ export const register: Register = on => {
     const root = await $.session.repo().then(repo => repo?.root).catch(() => undefined)
     project = root === undefined ? undefined : projectOf(root)
 
-    // It can wait a little for a save being written, which is no reason to hold up the session's other plugins for long.
     await recover($).catch(() => {})
     try {
       saved = lairFrom(await $.store.get(STORE_KEY))

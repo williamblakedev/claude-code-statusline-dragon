@@ -69,7 +69,7 @@ It chimes, roars and plays a fanfare on macOS, and chimes on Windows. `/wyrm mut
 
 Each tool call that works adds 1 gold to the hoard, a push adds 3, a commit or a new pull request 5, a passing test run 10 and a merged pull request 15. The hoard is kept between sessions.
 
-A crash or a power cut can leave the save unreadable, so each day it is used the dragon also keeps a copy, for a week, in `~/.claude/backups`. When the save is gone or damaged, it goes back to the newest copy and says so.
+A crash or a power cut can leave the save unreadable, so each day it is used the dragon also keeps a copy, for a week, in `~/.claude/backups`. When the save is gone, damaged or holds less than a copy, it goes back to that copy and says so. To start over, delete the copies (`hoard-wyrm-*.json`) as well.
 
 ![An elder, bearded and long-horned, and an ancient with its crown and every treasure](docs/ages.png)
 
