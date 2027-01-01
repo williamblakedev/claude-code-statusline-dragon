@@ -351,7 +351,10 @@ const setAside = async ($: EngineInterface, home: string) => {
   for (const path of await spoilt(suspects)) await $.fs.rename(path, `${path}.spoilt-${at}`).catch(() => {})
 }
 
-/** Puts back the fullest copy when the save is gone, spoilt or holds less, and adds what was earned since. */
+/**
+ * Puts back the fullest copy when the save is gone, spoilt or holds less.
+ * What the save holds is not added: it may be the same hoard a little earlier, and would count twice.
+ */
 const recover = async ($: EngineInterface) => {
   const home = await claudeHome($)
   if (home === undefined) return
@@ -361,13 +364,17 @@ const recover = async ($: EngineInterface) => {
 
   for (let tries = 0; tries < 8; tries++) {
     try {
+      // The rest is read before the gold, so that a save another session puts back meanwhile shows as a miss.
+      const others = KEPT_KEYS.filter(key => key !== STORE_KEY && best.kept[key] !== undefined)
+      const versions = new Map<string, number>()
+      for (const key of others) versions.set(key, (await $.store.get(key, { isVersioned: true })).version)
       const held = await $.store.get(STORE_KEY, { isVersioned: true })
-      const now = lairFrom(held.value)
-      if (now.gold >= goldOf(best.kept)) return
+      if (lairFrom(held.value).gold >= goldOf(best.kept)) return
       // The gold goes last: until it is back, the save still holds less, and the next session tries again.
-      for (const key of KEPT_KEYS) if (key !== STORE_KEY && best.kept[key] !== undefined) await $.store.set(key, best.kept[key])
-      const { isSet } = await $.store.set(STORE_KEY, add(lairFrom(best.kept[STORE_KEY]), now), { ifVersion: held.version })
-      if (!isSet) continue
+      let isWhole = true
+      for (const key of others) isWhole &&= (await $.store.set(key, best.kept[key], { ifVersion: versions.get(key)! })).isSet
+      isWhole &&= (await $.store.set(STORE_KEY, best.kept[STORE_KEY], { ifVersion: held.version })).isSet
+      if (!isWhole) continue
       $.ui.toast(`The wyrm's save was lost, so it went back to its copy of ${dayOf(best.at)}: ${goldOf(best.kept)} gold.`)
 
       return

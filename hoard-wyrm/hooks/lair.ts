@@ -310,7 +310,13 @@ const KNOWN = names(
 )
 /** Named only when a line has nothing better: they hand text to the rest. */
 const SMALL = names('awk cat chmod cmp cp cut date diff du echo file grep head kill ls mkdir mv ping printf pwd rm sed sleep sort stat tail tasklist tee touch tr wc which xargs')
-const CMDLET = /^(?:Add|Clear|Compress|ConvertFrom|ConvertTo|Copy|Expand|Export|Format|Get|Import|Invoke|Measure|Move|New|Out|Read|Register|Remove|Rename|Resolve|Restart|Select|Set|Sort|Start|Stop|Test|Unregister|Update|Wait|Write)-[A-Z][A-Za-z]{2,24}$/
+const CMDLET = names(
+  'Add-Type Compress-Archive ConvertFrom-Json ConvertTo-Json Copy-Item Expand-Archive Export-Csv Format-List Format-Table Get-Acl Get-AppxPackage Get-ChildItem Get-CimInstance Get-Command Get-Content Get-Date Get-Disk ' +
+    'Get-EventLog Get-FileHash Get-Item Get-ItemProperty Get-Module Get-NetAdapter Get-NetIPAddress Get-NetTCPConnection Get-PhysicalDisk Get-Process Get-PSDrive Get-ScheduledTask Get-ScheduledTaskInfo Get-Service Get-Volume ' +
+    'Get-WinEvent Get-WmiObject Import-Csv Import-Module Invoke-RestMethod Invoke-WebRequest Measure-Object Move-Item New-Item New-Object Out-File Register-ScheduledTask Remove-Item Rename-Item Resolve-Path Restart-Service ' +
+    'Select-Object Select-String Set-Content Set-ItemProperty Set-Location Set-ScheduledTask Sort-Object Start-Process Start-ScheduledTask Start-Service Start-Sleep Stop-Process Stop-Service Test-NetConnection Test-Path ' +
+    'Unregister-ScheduledTask Wait-Process Write-Host Write-Output',
+)
 const LEADS = /^(?:(?:\w+=\S*|if|then|do|else|while|until|time|env|sudo|nohup|exec|!|timeout\s+(?:-\S+\s+)*\S+)\s+)+/
 /**
  * The program a command line comes down to, past the folder it moves to and what it sets; never its arguments.
@@ -320,7 +326,7 @@ export function programOf(command: string): string {
   const words = codeOf(command)
     .split(/&&|\|\||[;\n|&(){}`]/)
     .map(part => fileOf(part.trim().replace(LEADS, '').split(/\s/)[0]))
-  const word = words.find(word => KNOWN.has(word) || CMDLET.test(word))
+  const word = words.find(word => KNOWN.has(word) || CMDLET.has(word))
   if (word !== undefined) return word.replace(/\.exe$/, '')
 
   // One it does not know, but the line begins with it in plain sight.

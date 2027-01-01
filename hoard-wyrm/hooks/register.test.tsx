@@ -726,6 +726,7 @@ test('a longer line is named by a program it knows, and still shows nothing else
   expect(['cd a && npm run build', 'gh pr merge 7', 'gh pr create --title x', 'git push && gh pr merge 7'].map(says)).toEqual(['building', 'merging', 'opening a pull request', 'merging'])
   expect(jobOf('PowerShell', { command: '$x = 1; Get-ChildItem C:/' }).says).toBe('running Get-ChildItem')
   expect(says("Set-Content a @'\nit's\nGet-Hunter2\n'@")).toBe('running Set-Content')
+  expect(says('$x = "say `"hi\nGet-Hunter2')).not.toMatch(/Hunter2/)
   for (const command of ['K="a" hunter2 x', "K='it''s'; hunter2; ls", 'cd "a\\" ; hunter2', '$(hunter2) | y', 'K=x; hunter2']) expect(says(command)).not.toMatch(/hunter2/)
 })
 
@@ -782,19 +783,19 @@ test('a save full of nothing is moved aside, and the fullest copy put back', asy
   const started = $.session.start(start)
   await clock.advance(1000)
   await started
-  expect(held).toEqual({ lair: { gold: 350, pets: 4, treats: 0, flights: 0 }, den: { bond: 12 } })
+  expect(held).toEqual({ lair: { gold: 350, pets: 4 }, den: { bond: 12 } })
   expect(toasts.filter(text => /went back to its copy/.test(text)).length).toBe(1)
   expect([...files.keys()].filter(path => path.startsWith(`${STORE_FILE}.spoilt-`)).length).toBe(1)
   expect(files.has('C:/Users/me/.claude/plugins/store/other_x-1.json')).toBe(true)
 })
 
-test('what another session earned before the copy came back is added to it', async ($, on) => {
+test('a save a little behind its copy goes back to it, and is not counted twice', async ($, on) => {
   const files = new Map([[spareFile(4), JSON.stringify({ at: 1, kept: { lair: { gold: 42_000 } } })]])
   world(on, 0, false, { files })
-  const held: Record<string, unknown> = { lair: { gold: 3 } }
+  const held: Record<string, unknown> = { lair: { gold: 41_990 } }
   shaky(on, held, () => false)
   await $.session.start(start)
-  expect(goldIn(held.lair)).toBe(42_003)
+  expect(goldIn(held.lair)).toBe(42_000)
 })
 
 test('a copy that could not be put back is kept, and put back by the next session', async ($, on) => {
@@ -820,7 +821,22 @@ test('a copy that could not be put back is kept, and put back by the next sessio
   expect(goldIn(spareFrom(files.get(today))?.kept.lair)).toBe(42_000)
 
   await $.session.start(start)
-  expect(goldIn(held.lair)).toBe(42_000 + little)
+  expect(goldIn(held.lair)).toBe(42_000)
+})
+
+test('a session that recovers late does not undo what was bought since', async ($, on) => {
+  const files = new Map([[spareFile(4), JSON.stringify({ at: 1, kept: { lair: { gold: 42_000 }, den: { bond: 5 } } })]])
+  world(on, 0, false, { files })
+  const held: Record<string, unknown> = {}
+  const bought = { bond: 5, owned: { party: 40 } }
+  let reads = 0
+  // The other session finishes between this one's look at the gold and its first write.
+  shaky(on, held, ({ key, isSetting }) => {
+    if (isSetting && key === 'den' && reads++ === 0) Object.assign(held, { lair: { gold: 42_000 }, den: bought })
+    return false
+  })
+  await $.session.start(start)
+  expect(held).toEqual({ lair: { gold: 42_000 }, den: bought })
 })
 
 test('what is kept is copied when a turn ends, and a save with more is never replaced', async ($, on) => {
